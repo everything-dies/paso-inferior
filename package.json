@@ -1,0 +1,102 @@
+{
+  "name": "@everything-dies/paso-inferior",
+  "version": "0.1.0",
+  "description": "Zero-runtime build-time field bindings for React Hook Form v8.",
+  "license": "MIT",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/everything-dies/paso-inferior.git"
+  },
+  "homepage": "https://github.com/everything-dies/paso-inferior#readme",
+  "bugs": {
+    "url": "https://github.com/everything-dies/paso-inferior/issues"
+  },
+  "keywords": [
+    "react-hook-form",
+    "react",
+    "forms",
+    "macro",
+    "compiler",
+    "vite",
+    "babel",
+    "zero-runtime",
+    "standard-schema"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    },
+    "./vite": {
+      "types": "./src/vite.d.ts",
+      "default": "./src/vite.mjs"
+    },
+    "./babel": {
+      "types": "./src/babel.d.ts",
+      "default": "./src/babel.mjs"
+    },
+    "./transform": {
+      "types": "./src/transform.d.ts",
+      "default": "./src/transform.mjs"
+    }
+  },
+  "files": [
+    "src/index.mjs",
+    "src/index.d.ts",
+    "src/transform.mjs",
+    "src/transform.d.ts",
+    "src/vite.mjs",
+    "src/vite.d.ts",
+    "src/babel.mjs",
+    "src/babel.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@babel/generator": "^7.28.0",
+    "@babel/parser": "^7.28.0",
+    "@babel/traverse": "^7.28.0",
+    "@babel/types": "^7.28.0"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "react-hook-form": ">=8.0.0-beta.6"
+  },
+  "peerDependenciesMeta": {
+    "@hookform/resolvers": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@hookform/resolvers": "7.0.10",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "^14.0.0",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "jsdom": "31.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-hook-form": "8.0.0-beta.6",
+    "typescript": "5.9.3",
+    "vite": "8.4.6",
+    "vitest": "5.1.2",
+    "zod": "^4.0.0"
+  },
+  "overrides": {
+    "@hookform/resolvers": {
+      "react-hook-form": "$react-hook-form"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "transform:fixtures": "node src/build-fixtures.mjs",
+    "test": "node src/build-fixtures.mjs && vitest run",
+    "playground": "node src/build-fixtures.mjs && vite --config vite.playground.config.mjs",
+    "build:playground": "node src/build-fixtures.mjs && vite build --config vite.playground.config.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
+  }
+}

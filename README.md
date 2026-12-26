@@ -1,0 +1,165 @@
+# @everything-dies/paso-inferior
+
+Zero-runtime build-time field bindings for **React Hook Form v8**.
+
+Write minimal, strictly typed form code with no spread operators and no string field paths. At build time, the Vite or Babel plugin lowers every macro construct 1:1 into pure `react-hook-form` v8 primitives (`register`, `ErrorMessage`, `Controller`, `useController`, `Watch`, `FormState`, `useFieldArray`, `FieldArray`) — shipping **zero custom runtime code** and keeping **100% API parity** with React Hook Form v8.
+
+---
+
+## Background & Origin
+
+This package started from [react-hook-form/react-hook-form#14229](https://github.com/react-hook-form/react-hook-form/pull/14229). In that pull request, the author of React Hook Form recommended building the macro layer as a standalone package first, and endorsed publishing it under the `everything-dies` organization with a thumbs-up reaction on [the follow-up comment](https://github.com/react-hook-form/react-hook-form/pull/14229#issuecomment-8065633205).
+
+It continues the compile-time form ergonomics lineage of:
+- [`uniform`](https://github.com/fernandocamargo/uniform) — a Babel macro eliminating Formik boilerplate (2021)
+- [`death-by-a-thousand-cuts`](https://github.com/everything-dies/death-by-a-thousand-cuts/blob/main/framework/readme.md#presentational-forms) — presentational form bindings in a custom Vite framework
+
+---
+
+## Before & After
+
+### Plain React Hook Form v8
+
+```tsx
+import { ErrorMessage, Watch, useFieldArray, useForm } from 'react-hook-form'
+import { standardSchemaResolver } from '@hookform/resolvers/standard-schema'
+
+const { register, control, handleSubmit } = useForm({
+  resolver: standardSchemaResolver(schema),
+  defaultValues: { showMore: false, email: '', passengers: [{ name: '' }] },
+})
+const { fields, append, remove } = useFieldArray({ control, name: 'passengers' })
+
+<form onSubmit={handleSubmit(save)} noValidate>
+  <input type="checkbox" {...register('showMore')} />
+  <Watch
+    control={control}
+    name="showMore"
+    render={(showMore) =>
+      showMore && (
+        <>
+          <input {...register('email', { shouldUnregister: true })} />
+          <ErrorMessage control={control} name="email" as="p" />
+        </>
+      )
+    }
+  />
+  {fields.map((row, index) => (
+    <div key={row.key}>
+      <input {...register(`passengers.${index}.name`)} />
+      <ErrorMessage control={control} name={`passengers.${index}.name`} as="p" />
+      <button type="button" onClick={() => remove(index)}>Remove</button>
+    </div>
+  ))}
+  <button type="button" onClick={() => append({ name: '' })}>Add</button>
+  <button type="submit">Save</button>
+</form>
+```
+
+### With `@everything-dies/paso-inferior`
+
+```tsx
+import { ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+
+const {
+  fields: { showMore, email, passengers },
+  submit,
+} = useForm({
+  schema,
+  defaultValues: { showMore: false, email: '', passengers: [{ name: '' }] },
+  onSubmit: save,
+})
+
+<form onSubmit={submit} noValidate>
+  <input type="checkbox" field={showMore} />
+  {showMore.value && (
+    <>
+      <input field={email} shouldUnregister />
+      <ErrorMessage field={email} as="p" />
+    </>
+  )}
+  {passengers.map((row) => (
+    <div key={row.key}>
+      <input field={row.fields.name} />
+      <ErrorMessage field={row.fields.name} as="p" />
+      <button type="button" onClick={row.remove}>Remove</button>
+    </div>
+  ))}
+  <button type="button" onClick={() => passengers.append({ name: '' })}>Add</button>
+  <button type="submit">Save</button>
+</form>
+```
+
+Both destructured (`fields: { email }`) and dot-accessed (`fields.user.email`) styles work identically.
+
+---
+
+## Setup
+
+### Vite (recommended)
+
+Place `pasoInferior()` before `@vitejs/plugin-react` (it also sets `enforce: 'pre'` so it runs ahead of JSX compilation and React Compiler):
+
+```ts
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import { pasoInferior } from '@everything-dies/paso-inferior/vite'
+
+export default defineConfig({
+  plugins: [pasoInferior(), react()],
+})
+```
+
+### Babel (Webpack / Jest / Expo)
+
+```js
+import { pasoInferiorBabel } from '@everything-dies/paso-inferior/babel'
+
+export default {
+  plugins: [pasoInferiorBabel()],
+}
+```
+
+---
+
+## What Compiles to What
+
+| Consumer code | Compiled RHF v8 output |
+|---|---|
+| `useForm({ schema, onSubmit, onInvalid })` | `useForm({ resolver: standardSchemaResolver(schema) })` + `handleSubmit(onSubmit, onInvalid)` |
+| `<form onSubmit={submit}>` | `<form onSubmit={handleSubmit(onSubmit, onInvalid)}>` |
+| `<input field={email} />` | `<input {...register("email")} />` |
+| `<input type="number" field={age} />` | `<input type="number" {...register("age", { valueAsNumber: true })} />` |
+| `<input type="date" field={birthday} />` | `<input type="date" {...register("birthday", { valueAsDate: true })} />` |
+| `<input field={x} shouldUnregister deps={y} />` | `<input {...register("x", { shouldUnregister: true, deps: "y" })} />` |
+| `<ErrorMessage field={email} as="p" />` | `<ErrorMessage control={control} name="email" as="p" />` |
+| `<DateField field={checkIn} />` | `<DateField field={{ control, name: "checkIn" }} />` (widget calls v8 `useController(field)`) |
+| `<Controller field={checkOut} render={...} />` | `<Controller control={control} name="checkOut" render={...} />` |
+| `{showMore.value && ...}` / `placeholder={name.value}` | `<Watch control={control} name={...} render={...} />` (isolated re-renders) |
+| `passengers.map((row) => ...)` + `passengers.append(...)` | `useFieldArray({ control, name: "passengers" })` using v8 `row.key` |
+| Nested `row.fields.bags.map(...)` | `<FieldArray control={control} name={`passengers.${i}.bags`} render={...} />` |
+| `<button disabled={state.isSubmitting}>` | `<FormState control={control} render={({ isSubmitting }) => ...} />` |
+| `setError(email, ...)`, `setValue`, `getValues`, `trigger`, `setFocus`, `resetField`, `clearErrors`, `getFieldState` | Passes string or template-literal path directly to RHF v8 |
+
+Every raw React Hook Form v8 export (`useForm`, `FormProvider`, `useFormContext`, `createFormControl`, `Form`, `Watch`, `FormState`, `FieldArray`, `Controller`, `ErrorMessage`, etc.) is re-exported 1:1 from `@everything-dies/paso-inferior` and works untouched in the same file.
+
+See [SHOWCASE.md](./SHOWCASE.md) for all 11 verified examples and `npm run playground` to interact with them live in Vite.
+
+---
+
+## Compiler Safety Guarantees
+
+- **Zero custom runtime:** The package entry is literally `export * from 'react-hook-form'`. All macro syntax disappears at build time.
+- **Unforgeable anti-collision namespacing:** All generated imports, destructured bindings, and helper variables are prefixed with `_rhf_<sha256(filename + code)>_` and allocated through Babel's `scope.generateUidIdentifier`, preventing collisions across multiple `useForm()` calls, shadowed identifiers, or adversarial input.
+- **Source maps:** Emits v3 source maps mapping compiled lines back to original consumer source lines.
+- **Fail-fast diagnostics:** Escaping handles (`console.log(email)`), dynamic handles (`field={cond ? a : b}`), invalid HTML targets (`<div field={email} />`), duplicate `register`, or `.value` / `state.*` reads inside callbacks fail at build time with structured `MacroTransformError` codes and `file:line:column` positions.
+
+---
+
+## Name
+
+Named after ***Paso Inferior*** (1997), the debut full-length studio album and 41-minute title track by **Corrupted** (Osaka, Japan). *Paso inferior* means *"underpass"* or *"lower pass"* — a fitting name for a build-time compiler pass that runs silently underneath your forms.
+
+## License
+
+MIT

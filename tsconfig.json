@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "baseUrl": ".",
+    "paths": {
+      "@everything-dies/paso-inferior": ["./src/index.d.ts"],
+      "@everything-dies/paso-inferior/vite": ["./src/vite.d.ts"],
+      "@everything-dies/paso-inferior/babel": ["./src/babel.d.ts"],
+      "@everything-dies/paso-inferior/transform": ["./src/transform.d.ts"]
+    }
+  },
+  "include": ["src/**/*.d.ts", "fixtures/**/*.ts", "fixtures/**/*.tsx"]
+}

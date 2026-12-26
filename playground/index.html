@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@everything-dies/paso-inferior Playground</title>
+    <style>
+      :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+      body { margin: 0; padding: 24px; line-height: 1.5; }
+      .layout { display: grid; grid-template-columns: 240px 1fr; gap: 24px; max-width: 1400px; margin: 0 auto; }
+      nav { display: flex; flex-direction: column; gap: 6px; }
+      nav button { text-align: left; padding: 8px 12px; border: 1px solid #8884; border-radius: 6px; background: transparent; cursor: pointer; font-size: 13px; }
+      nav button[aria-current="true"] { background: #2563eb22; border-color: #2563eb; font-weight: 600; }
+      .card { border: 1px solid #8884; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+      .code-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      pre { overflow: auto; padding: 12px; border-radius: 6px; background: #8881; font-size: 12px; line-height: 1.45; margin: 0; }
+      input { padding: 6px 8px; margin: 4px 6px 4px 0; border: 1px solid #8886; border-radius: 4px; }
+      button[type="submit"], button[type="button"] { padding: 6px 10px; margin: 4px 6px 4px 0; cursor: pointer; }
+      p { margin: 4px 0; }
+      .output { font-family: ui-monospace, monospace; font-size: 12px; }
+      @media (max-width: 960px) { .layout, .code-grid { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
