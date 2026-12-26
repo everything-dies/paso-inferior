@@ -158,7 +158,13 @@ See [SHOWCASE.md](./SHOWCASE.md) for all 11 verified examples and `npm run playg
 
 ## Name
 
-Named after ***Paso Inferior*** (1997), the debut full-length studio album and 41-minute title track by **Corrupted** (Osaka, Japan). *Paso inferior* means *"underpass"* or *"lower pass"* — a fitting name for a build-time compiler pass that runs silently underneath your forms.
+<p align="left">
+  <a href="https://en.wikipedia.org/wiki/Paso_inferior">
+    <img src="https://upload.wikimedia.org/wikipedia/en/a/a1/Paso_inferior_CD.jpg" alt="Corrupted — Paso inferior (1997) album cover" width="200" />
+  </a>
+</p>
+
+Named after ***Paso inferior*** (1997), the debut full-length studio album and 41-minute title track by **Corrupted** (Osaka, Japan; released on Frigidity Discos, artwork by Masahiko Ohno). *Paso inferior* means *"underpass"* or *"lower pass"* — a fitting name for a build-time compiler pass that runs silently underneath your forms.
 
 ## License
 
