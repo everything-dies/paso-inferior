@@ -4,7 +4,8 @@ Zero-runtime build-time field bindings for **React Hook Form v8**.
 
 Write minimal, strictly typed form code with no spread operators and no string field paths. At build time, the Vite or Babel plugin lowers every macro construct 1:1 into pure `react-hook-form` v8 primitives (`register`, `ErrorMessage`, `Controller`, `useController`, `Watch`, `FormState`, `useFieldArray`, `FieldArray`) — shipping **zero custom runtime code** and keeping **100% API parity** with React Hook Form v8.
 
-- **Live RHF v8 Docs Mirror & Playground (8 side-by-side RHF v8 guides + 11 stress-test cases):** https://everything-dies.github.io/paso-inferior/
+- **Full RHF v8 Docs Mirror (paso-inferior syntax):** https://everything-dies.github.io/paso-inferior-docs/
+- **Side-by-side Playground (8 RHF v8 guides + 12 stress cases):** https://everything-dies.github.io/paso-inferior/
 - **npm:** https://www.npmjs.com/package/@everything-dies/paso-inferior
 - **React Hook Form Discussion:** https://github.com/orgs/react-hook-form/discussions/14244
 

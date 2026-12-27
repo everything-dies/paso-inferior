@@ -442,6 +442,13 @@ function App() {
           <span className="sub">Zero-runtime build-time field bindings for React Hook Form v8</span>
         </div>
         <div className="topbar-links">
+          <a
+            href="https://everything-dies.github.io/paso-inferior-docs/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Full RHF Docs Mirror ↗
+          </a>
           <a href="https://github.com/everything-dies/paso-inferior" target="_blank" rel="noreferrer">
             GitHub
           </a>

@@ -2006,6 +2006,12 @@ export function transformSource(
           JSXElement(nestedEl) {
             nestedEl.skip()
           },
+          JSXFragment(nestedFrag) {
+            nestedFrag.skip()
+          },
+          JSXExpressionContainer(nestedC) {
+            if (nestedC !== containerPath) nestedC.skip()
+          },
           MemberExpression(memPath) {
             let cur = memPath.parentPath
             while (cur && cur !== containerPath) {
