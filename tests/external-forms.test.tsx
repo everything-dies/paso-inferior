@@ -10,6 +10,8 @@ describe('externalForms (host-framework injected forms)', () => {
           <input bind={signIn.username} aria-invalid={!!signIn.username.error} />
           {signIn.username.error && <span>{signIn.username.error}</span>}
           <input field={signIn.fields.password} type="password" />
+          <FieldError field={signIn.fields.password}>Required</FieldError>
+          <Category field={signIn.fields.role} />
           <signIn.role as={RolePicker} label="Role" />
           <p>{signIn.username.value}</p>
           <button disabled={signIn.isSubmitting} type="submit">Go</button>
@@ -32,8 +34,10 @@ describe('externalForms (host-framework injected forms)', () => {
     expect(result.changed).toBe(true)
     // Lowered native `bind` to signIn.control.register
     expect(result.code).toContain('...signIn.control.register("username")')
-    // Preserved host-framework `field={...}` untouched
+    // Preserved host-framework `field={...}` untouched on native and custom components
     expect(result.code).toContain('field={signIn.fields.password}')
+    expect(result.code).toContain('<FieldError field={signIn.fields.password}>')
+    expect(result.code).toContain('<Category field={signIn.fields.role} />')
     // Lowered inline `.error`, `<as>`, `.value`, and `.isSubmitting` to RHF v8 JSX components
     expect(result.code).toContain('FormState as _rhf_')
     expect(result.code).toContain('ErrorMessage as _rhf_')

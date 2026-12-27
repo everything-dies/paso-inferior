@@ -1630,13 +1630,12 @@ export function transformSource(
         }
 
         // 4) Find `bind={...}` or `field={...}` attribute
-        const allowFieldOnNative = ctx.nativeAttr !== 'bind'
+        const allowFieldAttr = ctx.nativeAttr !== 'bind'
         const attrIndex = opening.attributes.findIndex(
           (a) =>
             t.isJSXAttribute(a) &&
             (t.isJSXIdentifier(a.name, { name: 'bind' }) ||
-              (t.isJSXIdentifier(a.name, { name: 'field' }) &&
-                (allowFieldOnNative || !NATIVE_FIELD_TAGS.has(tagName)))),
+              (allowFieldAttr && t.isJSXIdentifier(a.name, { name: 'field' }))),
         )
         if (attrIndex === -1) return
 
