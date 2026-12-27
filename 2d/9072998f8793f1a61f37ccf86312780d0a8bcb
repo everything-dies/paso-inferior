@@ -1,0 +1,19 @@
+src/transform.mjs
+  s_3d218ff4bb5497::t_d4bb076133bc6b 2009-2014
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "2d9072998f8793f1a61f37ccf86312780d0a8bcb",
+  "prompts": {},
+  "sessions": {
+    "s_3d218ff4bb5497": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ca1a37d9-b1e5-419a-9923-172795fcbf45",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "Fernando Camargo Del Buono <fernando.camargo@deliveryhero.com>"
+    }
+  }
+}
