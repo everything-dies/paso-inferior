@@ -126,6 +126,18 @@ export default defineConfig({
 })
 ```
 
+### Next.js (Turbopack & Webpack)
+
+```ts
+import { withPasoInferior } from '@everything-dies/paso-inferior/next'
+
+export default withPasoInferior({
+  // your Next.js config
+})
+```
+
+`withPasoInferior` wires `@everything-dies/paso-inferior/loader` into both `turbopack.rules` and Webpack (`enforce: 'pre'`), so it runs before JSX compilation and React Compiler.
+
 ### Babel (Webpack / Jest / Expo)
 
 ```js
@@ -135,6 +147,23 @@ export default {
   plugins: [pasoInferiorBabel()],
 }
 ```
+
+### Codemod (Migrate Existing RHF Forms)
+
+Preview migrations in dry-run mode (default), then pass `--write` to apply:
+
+```bash
+npx @everything-dies/paso-inferior migrate src/
+npx @everything-dies/paso-inferior migrate src/ --write
+```
+
+Every migrated file is automatically verified through `transformSource` before writing, leaving complex custom `register(...)` validation rules untouched.
+
+### Host-Framework Integration (`externalForms`)
+
+Frameworks that inject forms into hookless render layers can invoke `transformSource` directly with `externalForms` and `noHooks: true` — compiling `bind={...}`, inline `.error` / `.value`, `<field as={Widget} />`, and form-state reads into pure RHF v8 JSX components without emitting any hooks.
+
+Used in production by [`@everything-dies/death-by-a-thousand-cuts`](https://github.com/everything-dies/death-by-a-thousand-cuts) (`0.7.0+`) and the [Stockroom](https://github.com/fernandocamargo/framework-demo) showcase app.
 
 ---
 

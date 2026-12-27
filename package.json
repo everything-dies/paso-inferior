@@ -1,6 +1,6 @@
 {
   "name": "@everything-dies/paso-inferior",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Zero-runtime build-time field bindings for React Hook Form v8.",
   "license": "MIT",
   "type": "module",
@@ -26,6 +26,9 @@
     "zero-runtime",
     "standard-schema"
   ],
+  "bin": {
+    "paso-inferior": "./bin/paso-inferior.mjs"
+  },
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
@@ -39,12 +42,25 @@
       "types": "./src/babel.d.ts",
       "default": "./src/babel.mjs"
     },
+    "./next": {
+      "types": "./src/next.d.ts",
+      "default": "./src/next.mjs"
+    },
+    "./loader": {
+      "types": "./src/loader.d.ts",
+      "default": "./src/loader.cjs"
+    },
+    "./migrate": {
+      "types": "./src/migrate.d.ts",
+      "default": "./src/migrate.mjs"
+    },
     "./transform": {
       "types": "./src/transform.d.ts",
       "default": "./src/transform.mjs"
     }
   },
   "files": [
+    "bin/paso-inferior.mjs",
     "src/index.mjs",
     "src/index.d.ts",
     "src/transform.mjs",
@@ -53,6 +69,12 @@
     "src/vite.d.ts",
     "src/babel.mjs",
     "src/babel.d.ts",
+    "src/next.mjs",
+    "src/next.d.ts",
+    "src/loader.cjs",
+    "src/loader.d.ts",
+    "src/migrate.mjs",
+    "src/migrate.d.ts",
     "README.md",
     "LICENSE"
   ],
