@@ -5,6 +5,7 @@ import { pasoInferior } from './src/vite.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url))
 
 export default {
+  base: './',
   root: path.join(here, 'playground'),
   plugins: [pasoInferior()],
   resolve: {
