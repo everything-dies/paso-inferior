@@ -16,5 +16,5 @@
       "@everything-dies/paso-inferior/transform": ["./src/transform.d.ts"]
     }
   },
-  "include": ["src/**/*.d.ts", "fixtures/**/*.ts", "fixtures/**/*.tsx"]
+  "include": ["src/**/*.d.ts", "fixtures/**/*.ts", "fixtures/**/*.tsx", "docs-mirror/**/*.tsx"]
 }

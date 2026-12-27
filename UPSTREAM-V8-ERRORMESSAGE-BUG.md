@@ -1,4 +1,6 @@
-# Upstream Bug Report Draft: `ErrorMessageProps` omits `TContext` / `TTransformedValues` on `control` in `react-hook-form@8.0.0-beta.6`
+# Upstream Bug Report: `ErrorMessageProps` omits `TTransformedValues` on `control` in `react-hook-form@8`
+
+> **Status:** Submitted as PR https://github.com/react-hook-form/react-hook-form/pull/14248 on 2026-12-27.
 
 ## Summary
 

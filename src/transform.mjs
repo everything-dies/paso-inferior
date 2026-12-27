@@ -1087,6 +1087,42 @@ export function transformSource(
 
         if (watchReads.length === 0) return
 
+        // Also absorb any `.value` reads in the element's children (outside nested functions)
+        // so `<button disabled={!email.value}>Send to {email.value}</button>` compiles to one `<Watch>`.
+        for (const childPath of elPath.get('children')) {
+          childPath.traverse({
+            Function(fnPath) {
+              fnPath.skip()
+            },
+            MemberExpression(memPath) {
+              if (memPath.node.computed || !t.isIdentifier(memPath.node.property, { name: 'value' })) {
+                return
+              }
+              if (
+                memPath.parentPath.isMemberExpression() &&
+                memPath.parentPath.node.object === memPath.node &&
+                !memPath.parentPath.node.computed &&
+                t.isIdentifier(memPath.parentPath.node.property, { name: 'value' })
+              ) {
+                return
+              }
+              const resolved = resolveFieldExpr(memPath.node.object, ctx, rowBindings, {
+                allowValueSegment: true,
+              })
+              if (!resolved) return
+              const key = segmentsToKey(resolved.segments)
+              if (!seenKeys.has(key)) {
+                const short = resolved.segments[resolved.segments.length - 1]
+                const paramIdent = elPath.scope.generateUidIdentifier(
+                  ns(`w_${typeof short === 'string' ? short : seenKeys.size}`),
+                )
+                seenKeys.set(key, { segments: resolved.segments, paramName: paramIdent.name })
+              }
+              watchReads.push({ memPath, key })
+            },
+          })
+        }
+
         const entries = [...seenKeys.values()]
         for (const read of watchReads) {
           const info = seenKeys.get(read.key)
@@ -1329,6 +1365,30 @@ export function transformSource(
           }
 
           if (matchedPaths.length === 0) return
+
+          // Also absorb any `state.*` reads in the element's children (outside nested functions)
+          // so `<button disabled={state.isSubmitting}>{state.isSubmitting ? '...' : 'Save'}</button>`
+          // compiles into a single `<FormState>` boundary.
+          for (const childPath of elPath.get('children')) {
+            childPath.traverse({
+              enter(innerPath) {
+                if (innerPath.isFunction()) {
+                  innerPath.skip()
+                  return
+                }
+                const propName = matchStateAccess(innerPath)
+                if (!propName) return
+                if (!stateProps.has(propName)) {
+                  stateProps.set(
+                    propName,
+                    elPath.scope.generateUidIdentifier(ns(`fs_${propName}`)).name,
+                  )
+                }
+                matchedPaths.push({ path: innerPath, propName })
+                innerPath.skip()
+              },
+            })
+          }
 
           for (const m of matchedPaths) {
             m.path.replaceWith(t.identifier(stateProps.get(m.propName)))
