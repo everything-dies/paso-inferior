@@ -1,0 +1,21 @@
+README.md
+  s_143c10a4930755::t_9bb705450e0f81 25,28,33,38-42,64-71,75,78-81,85-88,90-91,94,96-97,101-104,108
+playground/main.tsx
+  s_143c10a4930755::t_52d8123bd83ffd 16,29,42,116,146,172,199,216,229,366-379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "7f88229f3a04d9ea0143495168ec49be33e462e0",
+  "prompts": {},
+  "sessions": {
+    "s_143c10a4930755": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1754cdc5-12a9-4d45-bf2d-b62766a2f505",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "Fernando Camargo Del Buono <fernando.camargo@deliveryhero.com>"
+    }
+  }
+}
