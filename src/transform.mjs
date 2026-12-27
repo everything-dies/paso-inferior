@@ -182,7 +182,12 @@ function computeFileHash(filename, code) {
 
 export function transformSource(
   code,
-  { filename = 'fixture.tsx', macroSource = MACRO_SOURCE } = {},
+  {
+    filename = 'fixture.tsx',
+    macroSource = MACRO_SOURCE,
+    runtimeSource = 'react-hook-form',
+    externalForms = [],
+  } = {},
 ) {
   const ast = parser.parse(code, {
     sourceType: 'module',
@@ -300,9 +305,11 @@ export function transformSource(
     },
   })
 
-  if (!macroImportPath) {
+  if (!macroImportPath && (!externalForms || externalForms.length === 0)) {
     return { code, changed: false }
   }
+
+  let didExternalMutate = false
 
   function ensureRhfValueImport(importedName) {
     if (rhfValueLocalNames.has(importedName)) {
@@ -897,10 +904,108 @@ export function transformSource(
     },
   })
 
+  // Step 2b: Register host-framework injected `externalForms`
+  if (externalForms && externalForms.length > 0) {
+    for (const ext of externalForms) {
+      if (!ext || !ext.controlExpr) continue
+      const probeNames = new Set()
+      if (ext.formId) probeNames.add(ext.formId)
+      if (ext.fieldsRootId) probeNames.add(ext.fieldsRootId)
+      if (ext.stateId) probeNames.add(ext.stateId)
+      if (ext.fieldAliases) {
+        for (const k of Object.keys(ext.fieldAliases)) probeNames.add(k)
+      }
+      if (ext.stateAliases) {
+        for (const k of Object.keys(ext.stateAliases)) probeNames.add(k)
+      }
+      if (probeNames.size === 0) continue
+
+      const controlExprAst = parser.parseExpression(ext.controlExpr, {
+        plugins: ['typescript', 'jsx'],
+      })
+
+      const fieldBindings = new Map()
+      if (ext.fieldAliases) {
+        for (const [localName, dotPath] of Object.entries(ext.fieldAliases)) {
+          fieldBindings.set(localName, dotPath.split('.'))
+        }
+      }
+      const stateBindings = new Map()
+      if (ext.stateAliases) {
+        for (const [localName, stateKey] of Object.entries(ext.stateAliases)) {
+          stateBindings.set(localName, stateKey)
+        }
+      }
+
+      const preserveRuntimeRefs = ext.preserveRuntimeRefs !== false
+      const strippedLocalNames = new Set()
+      if (!preserveRuntimeRefs) {
+        for (const k of probeNames) strippedLocalNames.add(k)
+      }
+
+      const matchedFnPaths = []
+      traverse(ast, {
+        Function(fnPath) {
+          for (const name of probeNames) {
+            if (fnPath.scope.hasOwnBinding(name)) {
+              matchedFnPaths.push(fnPath)
+              return
+            }
+          }
+        },
+      })
+
+      for (const fnScopePath of matchedFnPaths) {
+        formContexts.push({
+          isExternal: true,
+          controlExprSource: ext.controlExpr,
+          controlExprAst,
+          nativeAttr: ext.nativeAttr ?? 'both',
+          preserveRuntimeRefs,
+          noHooks: Boolean(ext.noHooks),
+          callPath: null,
+          declaratorPath: null,
+          declStatementPath: null,
+          fnScopePath,
+          fnScope: fnScopePath.scope,
+          formId: ext.formId ?? null,
+          needsRawFormVar: false,
+          fieldsRootId: ext.fieldsRootId ?? null,
+          fieldBindings: new Map(fieldBindings),
+          submitId: null,
+          submitPropNode: null,
+          stateId: ext.stateId ?? null,
+          stateBindings: new Map(stateBindings),
+          methodBindings: new Map(),
+          existingRHFKeys: new Map(),
+          injectedRHFKeys: new Map(),
+          hasRestDestructure: false,
+          tempFormVarName: null,
+          onSubmitExpr: null,
+          onInvalidExpr: null,
+          fieldArrays: new Map(),
+          hoistedWatches: new Map(),
+          hoistedFormStateVar: null,
+          strippedLocalNames: new Set(strippedLocalNames),
+          keptProps: [],
+          hasMacroUsage: true,
+        })
+      }
+    }
+  }
+
   // Anti-collision accessor for RHF keys (`register`, `control`, `handleSubmit`, etc.).
   // Always destructures into local hashed identifiers so React Hook Form v8's
   // per-render method references stay React Compiler safe.
   function requireRHF(ctx, key) {
+    if (ctx.isExternal) {
+      didExternalMutate = true
+      const base = t.cloneNode(ctx.controlExprAst, true)
+      base.__pasoControlExpr = true
+      const mem = t.memberExpression(base, t.identifier(key))
+      mem.__pasoControlExpr = true
+      return mem
+    }
     if (ctx.existingRHFKeys.has(key)) {
       return t.identifier(ctx.existingRHFKeys.get(key))
     }
@@ -915,6 +1020,12 @@ export function transformSource(
   }
 
   function requireRawFormVar(ctx) {
+    if (ctx.isExternal) {
+      didExternalMutate = true
+      const base = t.cloneNode(ctx.controlExprAst, true)
+      base.__pasoControlExpr = true
+      return base
+    }
     ctx.needsRawFormVar = true
     if (!ctx.tempFormVarName) {
       ctx.tempFormVarName = ctx.fnScope.generateUidIdentifier(ns('form')).name
@@ -923,6 +1034,13 @@ export function transformSource(
   }
 
   function ensureFieldArray(ctx, segments) {
+    if (ctx.noHooks) {
+      fail(
+        'RHF_HOOKS_DISALLOWED',
+        `Cannot hoist useFieldArray for "${segmentsToKey(segments)}" when hooks are disallowed in this layer.`,
+        ctx.fnScopePath.node,
+      )
+    }
     const key = segmentsToKey(segments)
     if (!ctx.fieldArrays.has(key)) {
       const uid = ctx.fnScope.generateUidIdentifier(
@@ -1512,11 +1630,13 @@ export function transformSource(
         }
 
         // 4) Find `bind={...}` or `field={...}` attribute
+        const allowFieldOnNative = ctx.nativeAttr !== 'bind'
         const attrIndex = opening.attributes.findIndex(
           (a) =>
             t.isJSXAttribute(a) &&
             (t.isJSXIdentifier(a.name, { name: 'bind' }) ||
-              t.isJSXIdentifier(a.name, { name: 'field' })),
+              (t.isJSXIdentifier(a.name, { name: 'field' }) &&
+                (allowFieldOnNative || !NATIVE_FIELD_TAGS.has(tagName)))),
         )
         if (attrIndex === -1) return
 
@@ -1776,11 +1896,15 @@ export function transformSource(
       },
       MemberExpression(memPath) {
         if (!ctx.formId) return
+        if (memPath.node.__pasoControlExpr) return
         if (memPath.node.computed) return
         if (!t.isIdentifier(memPath.node.object, { name: ctx.formId })) return
         if (!t.isIdentifier(memPath.node.property)) return
         const propName = memPath.node.property.name
         if (propName === 'submit') {
+          if (ctx.isExternal && ctx.preserveRuntimeRefs && !ctx.onSubmitExpr) {
+            return
+          }
           if (!ctx.onSubmitExpr) {
             fail(
               'RHF_SUBMIT_WITHOUT_ONSUBMIT',
@@ -1794,8 +1918,12 @@ export function transformSource(
           memPath.replaceWith(t.callExpression(handleSubmitId, args))
           return
         }
+        if (ctx.isExternal && ctx.preserveRuntimeRefs && propName === 'control') {
+          return
+        }
         if (RHF_RETURN_KEYS.has(propName)) {
           memPath.replaceWith(requireRHF(ctx, propName))
+          memPath.skip()
         }
       },
     })
@@ -2093,6 +2221,13 @@ export function transformSource(
           cur = cur.parentPath
         }
 
+        if (ctx.noHooks) {
+          fail(
+            'RHF_HOOKS_DISALLOWED',
+            `Cannot read "${segmentsToKey(resolved.segments)}.error" outside JSX when hooks are disallowed; move it into JSX to compile to <FormState>.`,
+            memPath.node,
+          )
+        }
         if (!ctx.hoistedFormStateVar) {
           requireRHF(ctx, 'control')
           ensureRhfValueImport('useFormState')
@@ -2361,6 +2496,13 @@ export function transformSource(
           cur = cur.parentPath
         }
 
+        if (ctx.noHooks) {
+          fail(
+            'RHF_HOOKS_DISALLOWED',
+            `Cannot read "${segmentsToKey(resolved.segments)}.value" outside JSX when hooks are disallowed; move it into JSX to compile to <Watch>.`,
+            memPath.node,
+          )
+        }
         const key = segmentsToKey(resolved.segments)
         if (!ctx.hoistedWatches.has(key)) {
           requireRHF(ctx, 'control')
@@ -2596,6 +2738,13 @@ export function transformSource(
             cur = cur.parentPath
           }
 
+          if (ctx.noHooks) {
+            fail(
+              'RHF_HOOKS_DISALLOWED',
+              `Cannot read form state "${propName}" outside JSX when hooks are disallowed; move it into JSX to compile to <FormState>.`,
+              innerPath.node,
+            )
+          }
           if (!ctx.hoistedFormStateVar) {
             requireRHF(ctx, 'control')
             ensureRhfValueImport('useFormState')
@@ -2612,52 +2761,54 @@ export function transformSource(
     // 3f. Finalize `useForm` destructuring & insert hoisted hooks
     const hoistedStatements = []
 
-    if ((ctx.hasRestDestructure || ctx.needsRawFormVar) && ctx.tempFormVarName) {
-      const initCall = t.cloneNode(ctx.declaratorPath.node.init)
-      ctx.declaratorPath.node.id = t.identifier(ctx.tempFormVarName)
-      ctx.declaratorPath.node.init = initCall
-      if (ctx.injectedRHFKeys.size > 0) {
-        hoistedStatements.push(
-          t.variableDeclaration('const', [
-            t.variableDeclarator(
-              t.objectPattern(
-                [...ctx.injectedRHFKeys.entries()].map(([rhfKey, localName]) =>
-                  t.objectProperty(
-                    t.identifier(rhfKey),
-                    t.identifier(localName),
-                    false,
-                    rhfKey === localName,
+    if (!ctx.isExternal) {
+      if ((ctx.hasRestDestructure || ctx.needsRawFormVar) && ctx.tempFormVarName) {
+        const initCall = t.cloneNode(ctx.declaratorPath.node.init)
+        ctx.declaratorPath.node.id = t.identifier(ctx.tempFormVarName)
+        ctx.declaratorPath.node.init = initCall
+        if (ctx.injectedRHFKeys.size > 0) {
+          hoistedStatements.push(
+            t.variableDeclaration('const', [
+              t.variableDeclarator(
+                t.objectPattern(
+                  [...ctx.injectedRHFKeys.entries()].map(([rhfKey, localName]) =>
+                    t.objectProperty(
+                      t.identifier(rhfKey),
+                      t.identifier(localName),
+                      false,
+                      rhfKey === localName,
+                    ),
                   ),
                 ),
+                t.identifier(ctx.tempFormVarName),
               ),
-              t.identifier(ctx.tempFormVarName),
+            ]),
+          )
+        }
+        if (ctx.keptProps.length > 0) {
+          hoistedStatements.push(
+            t.variableDeclaration('const', [
+              t.variableDeclarator(
+                t.objectPattern(ctx.keptProps),
+                t.identifier(ctx.tempFormVarName),
+              ),
+            ]),
+          )
+        }
+      } else {
+        const finalProps = [...ctx.keptProps]
+        for (const [rhfKey, localName] of ctx.injectedRHFKeys.entries()) {
+          finalProps.push(
+            t.objectProperty(
+              t.identifier(rhfKey),
+              t.identifier(localName),
+              false,
+              rhfKey === localName,
             ),
-          ]),
-        )
+          )
+        }
+        ctx.declaratorPath.node.id = t.objectPattern(finalProps)
       }
-      if (ctx.keptProps.length > 0) {
-        hoistedStatements.push(
-          t.variableDeclaration('const', [
-            t.variableDeclarator(
-              t.objectPattern(ctx.keptProps),
-              t.identifier(ctx.tempFormVarName),
-            ),
-          ]),
-        )
-      }
-    } else {
-      const finalProps = [...ctx.keptProps]
-      for (const [rhfKey, localName] of ctx.injectedRHFKeys.entries()) {
-        finalProps.push(
-          t.objectProperty(
-            t.identifier(rhfKey),
-            t.identifier(localName),
-            false,
-            rhfKey === localName,
-          ),
-        )
-      }
-      ctx.declaratorPath.node.id = t.objectPattern(finalProps)
     }
 
     for (const arrInfo of ctx.fieldArrays.values()) {
@@ -2729,7 +2880,21 @@ export function transformSource(
     }
 
     if (hoistedStatements.length > 0) {
-      ctx.declStatementPath.insertAfter(hoistedStatements)
+      if (ctx.declStatementPath) {
+        ctx.declStatementPath.insertAfter(hoistedStatements)
+      } else if (ctx.fnScopePath) {
+        if (
+          t.isArrowFunctionExpression(ctx.fnScopePath.node) &&
+          !t.isBlockStatement(ctx.fnScopePath.node.body)
+        ) {
+          ctx.fnScopePath.node.body = t.blockStatement([
+            ...hoistedStatements,
+            t.returnStatement(ctx.fnScopePath.node.body),
+          ])
+        } else if (t.isBlockStatement(ctx.fnScopePath.node.body)) {
+          ctx.fnScopePath.node.body.body.unshift(...hoistedStatements)
+        }
+      }
     }
 
     // 3g. Post-pass safety gate: fail at build time if ANY reference to a stripped macro binding escaped!
@@ -2750,7 +2915,44 @@ export function transformSource(
     })
   }
 
-  // Step 4: Rewrite macro import -> pure 'react-hook-form' (+ optional aliased standardSchemaResolver)
+  if (!macroImportPath) {
+    if (!didExternalMutate && extraRhfValueImports.size === 0 && extraRhfTypeImports.size === 0) {
+      return { code, changed: false }
+    }
+    const newSpecifiers = []
+    for (const [imported, local] of extraRhfValueImports.entries()) {
+      newSpecifiers.push(t.importSpecifier(t.identifier(local), t.identifier(imported)))
+    }
+    for (const [imported, local] of extraRhfTypeImports.entries()) {
+      const spec = t.importSpecifier(t.identifier(local), t.identifier(imported))
+      spec.importKind = 'type'
+      newSpecifiers.push(spec)
+    }
+    if (newSpecifiers.length > 0) {
+      ast.program.body.unshift(
+        t.importDeclaration(newSpecifiers, t.stringLiteral(runtimeSource)),
+      )
+    }
+    const output = generate(
+      ast,
+      {
+        retainLines: false,
+        compact: false,
+        sourceMaps: true,
+        sourceFileName: filename,
+      },
+      code,
+    )
+    return {
+      code: output.code,
+      map: output.map,
+      changed: true,
+      hasFieldHandleTypeRewrite,
+      fileHash,
+    }
+  }
+
+  // Step 4: Rewrite macro import -> pure runtimeSource (+ optional aliased standardSchemaResolver)
   // Drop `Form` import if it was only used for macro `<Form schema={...}>` and no longer referenced.
   let keepFormImport = true
   if (usedMacroFormComponent && formComponentLocalName) {
@@ -2781,7 +2983,7 @@ export function transformSource(
     keptSpecifiers.push(spec)
   }
 
-  macroImportPath.node.source = t.stringLiteral('react-hook-form')
+  macroImportPath.node.source = t.stringLiteral(runtimeSource)
   macroImportPath.node.specifiers = keptSpecifiers
 
   if (standardSchemaResolverLocal) {

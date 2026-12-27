@@ -166,7 +166,7 @@ type MacroMethods<TFieldValues extends FieldValues> = {
     ) => ReturnType<UseFormReturn<TFieldValues>['getFieldState']>)
 }
 
-type FormStateShortcuts<TFieldValues extends FieldValues> = Pick<
+export type FormStateShortcuts<TFieldValues extends FieldValues> = Pick<
   FormState<TFieldValues>,
   | 'isDirty'
   | 'isLoading'
@@ -179,6 +179,19 @@ type FormStateShortcuts<TFieldValues extends FieldValues> = Pick<
   | 'submitCount'
   | 'isReady'
 >
+
+/**
+ * Extensible registry of types accepted by the JSX `field` attribute on native
+ * form elements (`<input>`, `<select>`, `<textarea>`). Host frameworks can
+ * merge their own native field descriptor type here without colliding with
+ * `react`'s `InputHTMLAttributes` declarations (TS2717).
+ */
+export interface PasoFieldAttributeTypes {
+  paso: FieldHandle<any>
+}
+
+export type PasoNativeFieldAttribute =
+  PasoFieldAttributeTypes[keyof PasoFieldAttributeTypes]
 
 type ReservedFormKeys<TFieldValues extends FieldValues> =
   | keyof UseFormReturn<TFieldValues>
@@ -347,19 +360,19 @@ declare module 'react' {
     bind?: FormHandle
   }
   interface InputHTMLAttributes<T> {
-    field?: FieldHandle<any>
+    field?: PasoNativeFieldAttribute
     bind?: FieldHandle<any>
     shouldUnregister?: boolean
     deps?: FieldHandle<any> | FieldHandle<any>[]
   }
   interface SelectHTMLAttributes<T> {
-    field?: FieldHandle<any>
+    field?: PasoNativeFieldAttribute
     bind?: FieldHandle<any>
     shouldUnregister?: boolean
     deps?: FieldHandle<any> | FieldHandle<any>[]
   }
   interface TextareaHTMLAttributes<T> {
-    field?: FieldHandle<any>
+    field?: PasoNativeFieldAttribute
     bind?: FieldHandle<any>
     shouldUnregister?: boolean
     deps?: FieldHandle<any> | FieldHandle<any>[]
