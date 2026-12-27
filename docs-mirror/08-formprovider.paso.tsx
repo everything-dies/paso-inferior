@@ -1,9 +1,4 @@
-import {
-  ErrorMessage,
-  FormProvider,
-  useForm,
-  useFormContext,
-} from '@everything-dies/paso-inferior'
+import { FormProvider, useForm, useFormContext } from '@everything-dies/paso-inferior'
 import { z } from 'zod'
 
 const postSchema = z.object({
@@ -12,11 +7,11 @@ const postSchema = z.object({
 })
 
 function NestedSummary() {
-  const { register, control } = useFormContext<z.input<typeof postSchema>>()
+  const { register, formState: { errors } } = useFormContext<z.input<typeof postSchema>>()
   return (
     <div>
       <input aria-label="Summary" placeholder="Summary" {...register('summary')} />
-      <ErrorMessage control={control} name="summary" as="p" />
+      {errors.summary && <p>{errors.summary.message}</p>}
     </div>
   )
 }
@@ -26,21 +21,16 @@ export function FormProviderPaso({
 }: {
   onSave: (data: z.output<typeof postSchema>) => void
 }) {
-  const {
-    fields: { title },
-    submit,
-    ...methods
-  } = useForm({
-    schema: postSchema,
+  const f = useForm(postSchema, {
     defaultValues: { title: '', summary: '' },
     onSubmit: onSave,
   })
 
   return (
-    <FormProvider {...methods}>
-      <form onSubmit={submit} noValidate>
-        <input aria-label="Title" placeholder="Title" field={title} />
-        <ErrorMessage field={title} as="p" />
+    <FormProvider bind={f}>
+      <form bind={f}>
+        <input aria-label="Title" placeholder="Title" bind={f.title} />
+        {f.title.error && <p>{f.title.error}</p>}
 
         <NestedSummary />
 

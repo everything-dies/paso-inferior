@@ -1,4 +1,4 @@
-import { ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+import { useForm } from '@everything-dies/paso-inferior'
 import { z } from 'zod'
 
 const watchSchema = z
@@ -21,34 +21,25 @@ export function WatchPaso({
 }: {
   onSave: (data: z.output<typeof watchSchema>) => void
 }) {
-  const {
-    fields: { hasPhone, phone },
-    submit,
-  } = useForm({
-    schema: watchSchema,
+  const f = useForm(watchSchema, {
     defaultValues: { hasPhone: false, phone: '' },
     onSubmit: onSave,
   })
 
   return (
-    <form onSubmit={submit} noValidate>
+    <form bind={f}>
       <label>
-        <input type="checkbox" field={hasPhone} /> Include phone number
+        <input type="checkbox" bind={f.hasPhone} /> Include phone number
       </label>
 
-      {hasPhone.value && (
+      {f.hasPhone.value && (
         <div>
-          <input
-            aria-label="Phone"
-            placeholder="+1 555 0100"
-            field={phone}
-            shouldUnregister
-          />
-          <ErrorMessage field={phone} as="p" />
+          <input aria-label="Phone" placeholder="+1 555 0100" bind={f.phone} shouldUnregister />
+          {f.phone.error && <p>{f.phone.error}</p>}
         </div>
       )}
 
-      <p>Preview: {phone.value || '(none)'}</p>
+      <p>Preview: {f.phone.value || '(none)'}</p>
 
       <button type="submit">Save</button>
     </form>

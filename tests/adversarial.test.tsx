@@ -159,16 +159,56 @@ describe('Adversarial / consumer-mistake boundary errors', () => {
     )
   })
 
-  it('rejects non-destructured form.fields access', () => {
+  it('rejects leaking a flat form handle to runtime expressions', () => {
+    expectMacroError(
+      `
+      import { useForm } from '@everything-dies/paso-inferior'
+      export function F({ save }: any) {
+        const f = useForm({ defaultValues: { email: '' }, onSubmit: save })
+        console.log(f)
+        return <form bind={f}><input bind={f.email} /></form>
+      }
+    `,
+      'RHF_ESCAPED_MACRO_HANDLE',
+    )
+  })
+
+  it('rejects <form bind={f}> without onSubmit on useForm or <form>', () => {
     expectMacroError(
       `
       import { useForm } from '@everything-dies/paso-inferior'
       export function F() {
-        const form = useForm({ defaultValues: { email: '' } })
-        return <input field={form.fields.email} />
+        const f = useForm({ defaultValues: { email: '' } })
+        return <form bind={f}><input bind={f.email} /></form>
       }
     `,
-      'RHF_NON_DESTRUCTURED_MACRO',
+      'RHF_FORM_BIND_WITHOUT_ONSUBMIT',
+    )
+  })
+
+  it('rejects <f.priority /> without as={Component}', () => {
+    expectMacroError(
+      `
+      import { useForm } from '@everything-dies/paso-inferior'
+      export function F({ save }: any) {
+        const f = useForm({ defaultValues: { priority: 'low' }, onSubmit: save })
+        return <form bind={f}><f.priority /></form>
+      }
+    `,
+      'RHF_FIELD_ELEMENT_MISSING_AS',
+    )
+  })
+
+  it('rejects reading field.error inside a callback', () => {
+    expectMacroError(
+      `
+      import { useForm } from '@everything-dies/paso-inferior'
+      export function F({ save }: any) {
+        const f = useForm({ defaultValues: { email: '' }, onSubmit: save })
+        return <button type="button" onClick={() => console.log(f.email.error)}>Check</button>
+      }
+    `,
+      'RHF_ERROR_IN_CALLBACK_OR_BRANCH',
     )
   })
 

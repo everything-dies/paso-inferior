@@ -20,6 +20,61 @@ const FIELD_FOR_NAME_METHODS = new Set([
   'getFieldState',
   'watch',
 ])
+const RHF_RETURN_KEYS = new Set([
+  'watch',
+  'getValues',
+  'getFieldState',
+  'setError',
+  'clearErrors',
+  'setValue',
+  'trigger',
+  'formState',
+  'resetField',
+  'reset',
+  'handleSubmit',
+  'unregister',
+  'control',
+  'register',
+  'setFocus',
+  'subscribe',
+  'select',
+  'getErrors',
+  'setValues',
+  'resetDefaultValues',
+])
+const FORM_STATE_SHORTCUTS = new Set([
+  'isDirty',
+  'isLoading',
+  'isSubmitted',
+  'isSubmitSuccessful',
+  'isSubmitting',
+  'isValidating',
+  'isValid',
+  'disabled',
+  'submitCount',
+  'isReady',
+])
+const USE_FORM_OPTION_PROPS = new Set([
+  'schema',
+  'resolver',
+  'defaultValues',
+  'values',
+  'mode',
+  'reValidateMode',
+  'criteriaMode',
+  'shouldFocusError',
+  'delayError',
+  'shouldUnregister',
+  'shouldUseNativeValidation',
+  'progressive',
+  'context',
+  'onSubmit',
+  'onInvalid',
+  'resetOptions',
+  'errors',
+  'formControl',
+])
+const CONTROLLER_OPTION_PROPS = new Set(['shouldUnregister', 'disabled', 'defaultValue', 'rules', 'exact'])
 const ARRAY_METHODS = new Set([
   'append',
   'prepend',
@@ -38,6 +93,7 @@ const MACRO_ONLY_TYPES = new Set([
   'ArrayFieldHandle',
   'ObjectFieldHandle',
   'MacroFormReturn',
+  'FormHandle',
 ])
 
 export class MacroTransformError extends SyntaxError {
@@ -84,6 +140,30 @@ function segmentsToKey(segments) {
   return segments.map((s) => (typeof s === 'string' ? s : `\${${s.name}}`)).join('.')
 }
 
+function buildErrorMessageAccess(errorsIdent, segments) {
+  let expr = t.cloneNode(errorsIdent)
+  for (const seg of segments) {
+    if (typeof seg === 'string') {
+      if (t.isValidIdentifier(seg)) {
+        expr = t.optionalMemberExpression(expr, t.identifier(seg), false, true)
+      } else {
+        expr = t.optionalMemberExpression(expr, t.stringLiteral(seg), true, true)
+      }
+    } else {
+      expr = t.optionalMemberExpression(expr, t.cloneNode(seg), true, true)
+    }
+  }
+  return t.optionalMemberExpression(expr, t.identifier('message'), false, true)
+}
+
+function jsxMemberToExpr(node) {
+  if (t.isJSXIdentifier(node)) return t.identifier(node.name)
+  if (t.isJSXMemberExpression(node)) {
+    return t.memberExpression(jsxMemberToExpr(node.object), t.identifier(node.property.name))
+  }
+  return null
+}
+
 function isLowercaseHtmlTag(tagName) {
   return /^[a-z]/.test(tagName)
 }
@@ -124,6 +204,8 @@ export function transformSource(
   let useFormLocalName = null
   let errorMessageLocalName = null
   let controllerLocalName = null
+  let formProviderLocalName = null
+  let formComponentLocalName = null
 
   const rhfValueLocalNames = new Map()
   const rhfTypeLocalNames = new Map()
@@ -131,6 +213,7 @@ export function transformSource(
   const extraRhfTypeImports = new Map()
   let standardSchemaResolverLocal = null
   let hasFieldHandleTypeRewrite = false
+  let usedMacroFormComponent = false
 
   function collectObjectPatternFields(pattern, prefixSegments, outMap) {
     for (const prop of pattern.properties) {
@@ -151,11 +234,7 @@ export function transformSource(
       }
       const keyName = getPropKeyName(prop)
       if (!keyName) {
-        fail(
-          'RHF_INVALID_FIELD_KEY',
-          'Unsupported key in "fields" destructuring.',
-          prop,
-        )
+        fail('RHF_INVALID_FIELD_KEY', 'Unsupported key in "fields" destructuring.', prop)
       }
       const nextSegments = [...prefixSegments, keyName]
       if (t.isAssignmentPattern(prop.value)) {
@@ -201,6 +280,8 @@ export function transformSource(
           if (imported === 'useForm') useFormLocalName = local
           if (imported === 'ErrorMessage') errorMessageLocalName = local
           if (imported === 'Controller') controllerLocalName = local
+          if (imported === 'FormProvider') formProviderLocalName = local
+          if (imported === 'Form') formComponentLocalName = local
         }
       } else if (src === 'react-hook-form') {
         for (const spec of impPath.node.specifiers) {
@@ -278,37 +359,225 @@ export function transformSource(
     },
   })
 
+  // Step 1.5: Desugar zero-hook `<Form schema={...} onSubmit={...}>{(f) => ...}</Form>`
+  // into a hoisted `useForm(...)` + `<form bind={f}>...</form>` so Step 2 & Step 3 lower it uniformly.
+  if (formComponentLocalName) {
+    traverse(ast, {
+      JSXElement(elPath) {
+        const opening = elPath.node.openingElement
+        if (!t.isJSXIdentifier(opening.name, { name: formComponentLocalName })) return
+        const binding = elPath.scope.getBinding(formComponentLocalName)
+        if (!binding || binding.kind !== 'module' || binding.path.parentPath !== macroImportPath) {
+          return
+        }
+
+        // Preserve RHF v8's native `<Form control={...} action={...} />` untouched
+        const hasControlAttr = opening.attributes.some(
+          (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'control' }),
+        )
+        if (hasControlAttr) return
+
+        // Find render-prop function child `{(f) => ...}`
+        const nonWhitespaceChildren = elPath.node.children.filter(
+          (c) => !(t.isJSXText(c) && c.value.trim() === ''),
+        )
+        if (
+          nonWhitespaceChildren.length !== 1 ||
+          !t.isJSXExpressionContainer(nonWhitespaceChildren[0]) ||
+          (!t.isArrowFunctionExpression(nonWhitespaceChildren[0].expression) &&
+            !t.isFunctionExpression(nonWhitespaceChildren[0].expression))
+        ) {
+          return
+        }
+
+        const fnChild = nonWhitespaceChildren[0].expression
+        const param = fnChild.params[0]
+        if (!param || (!t.isIdentifier(param) && !t.isObjectPattern(param))) {
+          fail(
+            'RHF_INVALID_FORM_CHILD',
+            '<Form> render child must accept a form handle parameter (e.g. {(f) => ...}).',
+            fnChild,
+          )
+        }
+
+        let bodyExpr = null
+        if (t.isBlockStatement(fnChild.body)) {
+          if (fnChild.body.body.length === 1 && t.isReturnStatement(fnChild.body.body[0])) {
+            bodyExpr = fnChild.body.body[0].argument
+          } else {
+            fail(
+              'RHF_INVALID_FORM_CHILD_BODY',
+              '<Form> render child body must return JSX directly.',
+              fnChild.body,
+            )
+          }
+        } else {
+          bodyExpr = fnChild.body
+        }
+
+        const enclosingFn = elPath.getFunctionParent()
+        if (!enclosingFn) {
+          fail(
+            'RHF_FORM_OUTSIDE_COMPONENT',
+            '<Form schema={...}> must be rendered inside a React function component.',
+            elPath.node,
+          )
+        }
+
+        // Ensure enclosing arrow function has a BlockStatement so we can hoist `useForm(...)`
+        if (t.isArrowFunctionExpression(enclosingFn.node) && !t.isBlockStatement(enclosingFn.node.body)) {
+          enclosingFn.node.body = t.blockStatement([t.returnStatement(enclosingFn.node.body)])
+        }
+
+        const useFormProps = []
+        const htmlAttrs = []
+        for (const attr of opening.attributes) {
+          if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name)) {
+            const attrName = attr.name.name
+            if (USE_FORM_OPTION_PROPS.has(attrName)) {
+              const val =
+                attr.value === null
+                  ? t.booleanLiteral(true)
+                  : t.isJSXExpressionContainer(attr.value)
+                    ? attr.value.expression
+                    : attr.value
+              useFormProps.push(t.objectProperty(t.identifier(attrName), val))
+              continue
+            }
+          }
+          htmlAttrs.push(attr)
+        }
+
+        const useFormId = useFormLocalName ?? ensureRhfValueImport('useForm')
+        const handleIdent = t.isIdentifier(param)
+          ? t.cloneNode(param)
+          : enclosingFn.scope.generateUidIdentifier(ns('form_handle'))
+
+        const useFormCall = t.callExpression(t.identifier(useFormId), [
+          t.objectExpression(useFormProps),
+        ])
+        useFormCall.__pasoSynthesizedUseForm = true
+
+        const varDecl = t.variableDeclaration('const', [
+          t.variableDeclarator(t.isIdentifier(param) ? handleIdent : t.cloneNode(param), useFormCall),
+        ])
+        enclosingFn.node.body.body.unshift(varDecl)
+
+        if (t.isIdentifier(param)) {
+          htmlAttrs.unshift(
+            t.jsxAttribute(t.jsxIdentifier('bind'), t.jsxExpressionContainer(t.cloneNode(handleIdent))),
+          )
+        } else {
+          // If destructured `({ email, submit }) => ...`, attach `onSubmit={submit}` if not present
+          const hasOnSubmitAttr = htmlAttrs.some(
+            (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'onSubmit' }),
+          )
+          const submitProp = param.properties.find(
+            (p) => t.isObjectProperty(p) && getPropKeyName(p) === 'submit' && t.isIdentifier(p.value),
+          )
+          if (!hasOnSubmitAttr && submitProp) {
+            htmlAttrs.unshift(
+              t.jsxAttribute(
+                t.jsxIdentifier('onSubmit'),
+                t.jsxExpressionContainer(t.cloneNode(submitProp.value)),
+              ),
+            )
+          }
+          const hasNoValidate = htmlAttrs.some(
+            (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'noValidate' }),
+          )
+          if (!hasNoValidate) {
+            htmlAttrs.push(t.jsxAttribute(t.jsxIdentifier('noValidate'), null))
+          }
+        }
+
+        const formChildren = t.isJSXFragment(bodyExpr)
+          ? bodyExpr.children
+          : t.isJSXElement(bodyExpr)
+            ? [bodyExpr]
+            : [t.jsxExpressionContainer(bodyExpr)]
+
+        const nativeForm = t.jsxElement(
+          t.jsxOpeningElement(t.jsxIdentifier('form'), htmlAttrs, false),
+          t.jsxClosingElement(t.jsxIdentifier('form')),
+          formChildren,
+          false,
+        )
+
+        usedMacroFormComponent = true
+        elPath.replaceWith(nativeForm)
+        enclosingFn.scope.crawl()
+      },
+    })
+  }
+
   // Step 2: Analyze every useForm(...) call bound to the module import (ignoring shadowed locals)
   const formContexts = []
 
   traverse(ast, {
     CallExpression(callPath) {
-      if (!useFormLocalName) return
-      if (!t.isIdentifier(callPath.node.callee, { name: useFormLocalName })) return
-      const binding = callPath.scope.getBinding(useFormLocalName)
-      if (!binding || binding.kind !== 'module' || binding.path.parentPath !== macroImportPath) {
-        return
+      const isSynthesized = Boolean(callPath.node.__pasoSynthesizedUseForm)
+      if (!isSynthesized) {
+        if (!useFormLocalName) return
+        if (!t.isIdentifier(callPath.node.callee, { name: useFormLocalName })) return
+        const binding = callPath.scope.getBinding(useFormLocalName)
+        if (!binding || binding.kind !== 'module' || binding.path.parentPath !== macroImportPath) {
+          return
+        }
       }
 
       const declaratorPath = callPath.parentPath
       if (!declaratorPath.isVariableDeclarator()) return
       const idPath = declaratorPath.get('id')
+      const fnScopePath = callPath.getFunctionParent()
+      if (!fnScopePath) return
 
-      // Check options object early so bare `const form = useForm({ schema })` still gets validated
-      const arg0 = callPath.node.arguments[0]
-      let hasSchemaOpt = false
+      // Support both `useForm(schema, opts?)` and `useForm({ schema, ...opts })`
+      const args = callPath.node.arguments
+      let schemaExpr = null
+      let schemaPropNode = null
+      let optsObj = null
+      let optsSpreadExpr = null
       let hasResolverOpt = false
       let onSubmitExpr = null
       let onInvalidExpr = null
       let onInvalidPropNode = null
-      let schemaPropNode = null
+      let isPositionalSchema = false
 
-      if (t.isObjectExpression(arg0)) {
-        for (const prop of arg0.properties) {
+      if (args.length >= 2) {
+        isPositionalSchema = true
+        schemaExpr = args[0]
+        schemaPropNode = args[0]
+        if (t.isObjectExpression(args[1])) {
+          optsObj = args[1]
+        } else if (args[1] && !t.isIdentifier(args[1], { name: 'undefined' })) {
+          optsSpreadExpr = args[1]
+        }
+      } else if (args.length === 1) {
+        if (t.isObjectExpression(args[0])) {
+          optsObj = args[0]
+        } else if (args[0] && !t.isIdentifier(args[0], { name: 'undefined' })) {
+          // Could be 1-arg `useForm(schema)` OR plain RHF v8 `useForm(propsObj)`
+          // Check later once we know whether macro features are used (or if it's a schema call like `z.object(...)`)
+          schemaExpr = args[0]
+          schemaPropNode = args[0]
+          isPositionalSchema = true
+        }
+      }
+
+      if (optsObj) {
+        for (const prop of optsObj.properties) {
           if (!t.isObjectProperty(prop)) continue
           const keyName = getPropKeyName(prop)
           if (keyName === 'schema') {
-            hasSchemaOpt = true
+            if (isPositionalSchema) {
+              fail(
+                'RHF_DUPLICATE_SCHEMA',
+                'Passed schema both positionally and inside options object in useForm().',
+                prop,
+              )
+            }
+            schemaExpr = prop.value
             schemaPropNode = prop
           } else if (keyName === 'resolver') {
             hasResolverOpt = true
@@ -321,7 +590,7 @@ export function transformSource(
         }
       }
 
-      if (hasSchemaOpt && hasResolverOpt) {
+      if (schemaExpr && hasResolverOpt) {
         fail(
           'RHF_SCHEMA_AND_RESOLVER',
           'Cannot pass both "schema" and "resolver" to useForm(); remove one of them.',
@@ -336,49 +605,143 @@ export function transformSource(
         )
       }
 
-      const fnScopePath = callPath.getFunctionParent()
-      if (!fnScopePath) return
+      // Helper to finalize `useForm(...)` call arguments once we know it uses macro features
+      const rewriteUseFormArgs = () => {
+        if (isPositionalSchema && schemaExpr) {
+          const resolverFn = ensureStandardSchemaResolverImport()
+          const nextProps = [
+            t.objectProperty(
+              t.identifier('resolver'),
+              t.callExpression(t.identifier(resolverFn), [schemaExpr]),
+            ),
+          ]
+          if (optsSpreadExpr) {
+            nextProps.unshift(t.spreadElement(optsSpreadExpr))
+          } else if (optsObj) {
+            for (const prop of optsObj.properties) {
+              if (
+                t.isObjectProperty(prop) &&
+                (getPropKeyName(prop) === 'onSubmit' || getPropKeyName(prop) === 'onInvalid')
+              ) {
+                continue
+              }
+              nextProps.push(prop)
+            }
+          }
+          callPath.node.arguments = [t.objectExpression(nextProps)]
+        } else if (optsObj && (schemaExpr || onSubmitExpr || onInvalidExpr)) {
+          const nextProps = []
+          for (const prop of optsObj.properties) {
+            if (!t.isObjectProperty(prop)) {
+              nextProps.push(prop)
+              continue
+            }
+            const keyName = getPropKeyName(prop)
+            if (keyName === 'schema') {
+              const resolverFn = ensureStandardSchemaResolverImport()
+              nextProps.push(
+                t.objectProperty(
+                  t.identifier('resolver'),
+                  t.callExpression(t.identifier(resolverFn), [prop.value]),
+                ),
+              )
+            } else if (keyName === 'onSubmit' || keyName === 'onInvalid') {
+              continue
+            } else {
+              nextProps.push(prop)
+            }
+          }
+          optsObj.properties = nextProps
+        }
+      }
 
-      // Support bare `const form = useForm({ schema })` if no macro-only fields/submit/state are read;
-      // fail fast if consumer tries to read `.fields`, `.submit`, or `.state` on a non-destructured return.
+      // Case A: Flat form handle `const f = useForm(...)`
       if (idPath.isIdentifier()) {
         const varName = idPath.node.name
         const varBinding = fnScopePath.scope.getBinding(varName)
-        if (varBinding) {
+
+        // Detect whether `f` actually uses any macro feature (so pure RHF v8 `const methods = useForm(props)` stays 100% untouched!)
+        let detectedMacroUse = Boolean(
+          (!isPositionalSchema && schemaExpr) ||
+            args.length >= 2 ||
+            onSubmitExpr ||
+            onInvalidExpr ||
+            isSynthesized,
+        )
+
+        if (!detectedMacroUse && varBinding) {
           for (const refPath of varBinding.referencePaths) {
+            const p = refPath.parentPath
+            // `<form bind={f}>` or `<FormProvider bind={f}>`
             if (
-              refPath.parentPath.isMemberExpression() &&
-              refPath.parentPath.node.object === refPath.node &&
-              !refPath.parentPath.node.computed &&
-              t.isIdentifier(refPath.parentPath.node.property)
+              p.isJSXExpressionContainer() &&
+              p.parentPath.isJSXAttribute() &&
+              t.isJSXIdentifier(p.parentPath.node.name, { name: 'bind' })
             ) {
-              const prop = refPath.parentPath.node.property.name
-              if (prop === 'fields' || prop === 'submit' || prop === 'state') {
-                fail(
-                  'RHF_NON_DESTRUCTURED_MACRO',
-                  `Destructure "${prop}" directly from useForm() (e.g. const { ${prop} } = useForm(...)) instead of accessing "${varName}.${prop}".`,
-                  refPath.parentPath.node,
-                )
+              detectedMacroUse = true
+              break
+            }
+            // `<f.priority as={...} />`
+            if (p.isJSXMemberExpression()) {
+              detectedMacroUse = true
+              break
+            }
+            if (p.isMemberExpression() && p.node.object === refPath.node && !p.node.computed && t.isIdentifier(p.node.property)) {
+              const prop = p.node.property.name
+              if (
+                prop === 'fields' ||
+                prop === 'submit' ||
+                prop === 'state' ||
+                FORM_STATE_SHORTCUTS.has(prop) ||
+                !RHF_RETURN_KEYS.has(prop)
+              ) {
+                detectedMacroUse = true
+                break
               }
             }
           }
         }
-        if (hasSchemaOpt) {
-          const resolverFn = ensureStandardSchemaResolverImport()
-          arg0.properties = arg0.properties
-            .filter((p) => !(t.isObjectProperty(p) && (getPropKeyName(p) === 'onSubmit' || getPropKeyName(p) === 'onInvalid')))
-            .map((p) =>
-              p === schemaPropNode
-                ? t.objectProperty(
-                    t.identifier('resolver'),
-                    t.callExpression(t.identifier(resolverFn), [p.value]),
-                  )
-                : p,
-            )
+
+        // Plain RHF v8 `const methods = useForm(...)` with zero macro usage -> leave untouched!
+        if (!detectedMacroUse) {
+          return
         }
+
+        rewriteUseFormArgs()
+
+        const ctx = {
+          callPath,
+          declaratorPath,
+          declStatementPath: declaratorPath.parentPath,
+          fnScopePath,
+          fnScope: fnScopePath.scope,
+          formId: varName,
+          needsRawFormVar: false,
+          fieldsRootId: null,
+          fieldBindings: new Map(),
+          submitId: null,
+          submitPropNode: null,
+          stateId: null,
+          stateBindings: new Map(),
+          methodBindings: new Map(),
+          existingRHFKeys: new Map(),
+          injectedRHFKeys: new Map(),
+          hasRestDestructure: false,
+          tempFormVarName: null,
+          onSubmitExpr,
+          onInvalidExpr,
+          fieldArrays: new Map(),
+          hoistedWatches: new Map(),
+          hoistedFormStateVar: null,
+          strippedLocalNames: new Set([varName]),
+          keptProps: [],
+          hasMacroUsage: true,
+        }
+        formContexts.push(ctx)
         return
       }
 
+      // Case B: Destructured `const { ... } = useForm(...)`
       if (!idPath.isObjectPattern()) return
 
       const ctx = {
@@ -387,12 +750,14 @@ export function transformSource(
         declStatementPath: declaratorPath.parentPath,
         fnScopePath,
         fnScope: fnScopePath.scope,
+        formId: null,
+        needsRawFormVar: false,
         fieldsRootId: null,
         fieldBindings: new Map(), // localName -> string[]
         submitId: null,
         submitPropNode: null,
         stateId: null,
-        stateBindings: new Map(), // localName -> formStatePropName (for `state: { isSubmitting }`)
+        stateBindings: new Map(), // localName -> formStatePropName (for `state: { isSubmitting }` or flat `{ isSubmitting }`)
         methodBindings: new Map(), // localName -> rhfMethodName
         existingRHFKeys: new Map(), // rhfKey -> localName
         injectedRHFKeys: new Map(), // rhfKey -> generated localName
@@ -404,32 +769,14 @@ export function transformSource(
         hoistedWatches: new Map(),
         hoistedFormStateVar: null,
         strippedLocalNames: new Set(),
-        hasMacroUsage: Boolean(hasSchemaOpt || onSubmitExpr || onInvalidExpr),
-      }
-
-      if (t.isObjectExpression(arg0) && (hasSchemaOpt || onSubmitExpr || onInvalidExpr)) {
-        const nextProps = []
-        for (const prop of arg0.properties) {
-          if (!t.isObjectProperty(prop)) {
-            nextProps.push(prop)
-            continue
-          }
-          const keyName = getPropKeyName(prop)
-          if (keyName === 'schema') {
-            const resolverFn = ensureStandardSchemaResolverImport()
-            nextProps.push(
-              t.objectProperty(
-                t.identifier('resolver'),
-                t.callExpression(t.identifier(resolverFn), [prop.value]),
-              ),
-            )
-          } else if (keyName === 'onSubmit' || keyName === 'onInvalid') {
-            continue
-          } else {
-            nextProps.push(prop)
-          }
-        }
-        arg0.properties = nextProps
+        keptProps: [],
+        hasMacroUsage: Boolean(
+          (!isPositionalSchema && schemaExpr) ||
+            args.length >= 2 ||
+            onSubmitExpr ||
+            onInvalidExpr ||
+            isSynthesized,
+        ),
       }
 
       const keptProps = []
@@ -495,6 +842,34 @@ export function transformSource(
           }
           continue
         }
+        if (keyName && FORM_STATE_SHORTCUTS.has(keyName) && t.isIdentifier(prop.value)) {
+          ctx.hasMacroUsage = true
+          ctx.stateBindings.set(prop.value.name, keyName)
+          ctx.strippedLocalNames.add(prop.value.name)
+          continue
+        }
+        if (keyName && !RHF_RETURN_KEYS.has(keyName)) {
+          // Flat field destructuring: `const { email, priority } = useForm(schema, ...)`
+          ctx.hasMacroUsage = true
+          if (t.isIdentifier(prop.value)) {
+            ctx.fieldBindings.set(prop.value.name, [keyName])
+            ctx.strippedLocalNames.add(prop.value.name)
+          } else if (t.isObjectPattern(prop.value)) {
+            const subMap = new Map()
+            collectObjectPatternFields(prop.value, [keyName], subMap)
+            for (const [k, v] of subMap.entries()) {
+              ctx.fieldBindings.set(k, v)
+              ctx.strippedLocalNames.add(k)
+            }
+          } else {
+            fail(
+              'RHF_UNSUPPORTED_FIELD_PATTERN',
+              `Unsupported destructuring pattern for field "${keyName}".`,
+              prop.value,
+            )
+          }
+          continue
+        }
         if (t.isIdentifier(prop.value)) {
           if (['register', 'control', 'handleSubmit'].includes(keyName)) {
             ctx.existingRHFKeys.set(keyName, prop.value.name)
@@ -516,19 +891,20 @@ export function transformSource(
 
       if (!ctx.hasMacroUsage) return
 
+      rewriteUseFormArgs()
       ctx.keptProps = keptProps
       formContexts.push(ctx)
     },
   })
 
-  // Anti-collision accessor for RHF keys (`register`, `control`, `handleSubmit`).
+  // Anti-collision accessor for RHF keys (`register`, `control`, `handleSubmit`, etc.).
   // Always destructures into local hashed identifiers so React Hook Form v8's
-  // per-render method references (register, watch, getValues, etc.) stay React Compiler safe.
+  // per-render method references stay React Compiler safe.
   function requireRHF(ctx, key) {
     if (ctx.existingRHFKeys.has(key)) {
       return t.identifier(ctx.existingRHFKeys.get(key))
     }
-    if (ctx.hasRestDestructure && !ctx.tempFormVarName) {
+    if ((ctx.hasRestDestructure || ctx.needsRawFormVar) && !ctx.tempFormVarName) {
       ctx.tempFormVarName = ctx.fnScope.generateUidIdentifier(ns('form')).name
     }
     if (!ctx.injectedRHFKeys.has(key)) {
@@ -536,6 +912,14 @@ export function transformSource(
       ctx.injectedRHFKeys.set(key, uid.name)
     }
     return t.identifier(ctx.injectedRHFKeys.get(key))
+  }
+
+  function requireRawFormVar(ctx) {
+    ctx.needsRawFormVar = true
+    if (!ctx.tempFormVarName) {
+      ctx.tempFormVarName = ctx.fnScope.generateUidIdentifier(ns('form')).name
+    }
+    return t.identifier(ctx.tempFormVarName)
   }
 
   function ensureFieldArray(ctx, segments) {
@@ -554,24 +938,43 @@ export function transformSource(
     return ctx.fieldArrays.get(key)
   }
 
-  function resolveFieldExpr(node, ctx, rowBindings, { allowValueSegment = true } = {}) {
+  function resolveFieldExpr(
+    node,
+    ctx,
+    rowBindings,
+    { allowValueSegment = true, allowErrorSegment = true } = {},
+  ) {
     if (t.isIdentifier(node)) {
       if (ctx.fieldBindings.has(node.name)) {
         return { segments: ctx.fieldBindings.get(node.name) }
+      }
+      if (rowBindings.has(node.name)) {
+        const rb = rowBindings.get(node.name)
+        return { segments: [...rb.arraySegments, rb.indexIdent], isRowRoot: true }
       }
       return null
     }
     if (t.isMemberExpression(node)) {
       if (node.computed) {
-        // Detect dynamic lookup on `fields[dyn]` or `row.fields[dyn]` and give an actionable error
         const objIsFieldsRoot =
-          t.isIdentifier(node.object) && ctx.fieldsRootId && node.object.name === ctx.fieldsRootId
-        const objResolved = !objIsFieldsRoot
-          ? resolveFieldExpr(node.object, ctx, rowBindings, { allowValueSegment: true })
-          : null
-        if (objIsFieldsRoot || objResolved) {
+          (t.isIdentifier(node.object) && ctx.fieldsRootId && node.object.name === ctx.fieldsRootId) ||
+          (ctx.formId &&
+            t.isMemberExpression(node.object) &&
+            !node.object.computed &&
+            t.isIdentifier(node.object.object, { name: ctx.formId }) &&
+            t.isIdentifier(node.object.property, { name: 'fields' }))
+        const objIsFormId =
+          ctx.formId && t.isIdentifier(node.object, { name: ctx.formId })
+        const objResolved =
+          !objIsFieldsRoot && !objIsFormId
+            ? resolveFieldExpr(node.object, ctx, rowBindings, {
+                allowValueSegment: true,
+                allowErrorSegment: true,
+              })
+            : null
+        if (objIsFieldsRoot || objIsFormId || objResolved) {
           if (t.isStringLiteral(node.property)) {
-            const base = objIsFieldsRoot ? [] : objResolved.segments
+            const base = objIsFieldsRoot || objIsFormId ? [] : objResolved.segments
             return { segments: [...base, node.property.value] }
           }
           fail(
@@ -586,15 +989,24 @@ export function transformSource(
       if (!t.isIdentifier(node.property)) return null
       const propName = node.property.name
       if (!allowValueSegment && propName === 'value') return null
+      if (!allowErrorSegment && propName === 'error') return null
 
+      // Row access: `row.field` (primitive), `row.name` (direct object subfield), NOT `row.key`/`row.remove`/`row.fields`/`row.value`/`row.error`
       if (t.isIdentifier(node.object) && rowBindings.has(node.object.name)) {
         const rb = rowBindings.get(node.object.name)
         if (propName === 'field') {
           return { segments: [...rb.arraySegments, rb.indexIdent] }
         }
-        return null
+        if (propName === 'key' || propName === 'remove' || propName === 'fields') {
+          return null
+        }
+        if (propName === 'value' || propName === 'error') {
+          return null
+        }
+        return { segments: [...rb.arraySegments, rb.indexIdent, propName] }
       }
 
+      // `row.fields.<prop>` (explicit escape hatch for object rows)
       if (
         t.isMemberExpression(node.object) &&
         !node.object.computed &&
@@ -606,14 +1018,41 @@ export function transformSource(
         return { segments: [...rb.arraySegments, rb.indexIdent, propName] }
       }
 
+      // `f.fields.<prop>` on flat form handle
+      if (
+        ctx.formId &&
+        t.isMemberExpression(node.object) &&
+        !node.object.computed &&
+        t.isIdentifier(node.object.object, { name: ctx.formId }) &&
+        t.isIdentifier(node.object.property, { name: 'fields' })
+      ) {
+        return { segments: [propName] }
+      }
+
+      // `f.<prop>` on flat form handle (non-reserved keys)
+      if (ctx.formId && t.isIdentifier(node.object, { name: ctx.formId })) {
+        if (
+          propName === 'fields' ||
+          propName === 'submit' ||
+          propName === 'state' ||
+          RHF_RETURN_KEYS.has(propName) ||
+          FORM_STATE_SHORTCUTS.has(propName)
+        ) {
+          return null
+        }
+        return { segments: [propName] }
+      }
+
+      // `fields.<prop>` when destructured
       if (t.isIdentifier(node.object) && ctx.fieldsRootId && node.object.name === ctx.fieldsRootId) {
         return { segments: [propName] }
       }
 
       const parentResolved = resolveFieldExpr(node.object, ctx, rowBindings, {
         allowValueSegment: true,
+        allowErrorSegment: true,
       })
-      if (parentResolved) {
+      if (parentResolved && !parentResolved.isRowRoot) {
         return { segments: [...parentResolved.segments, propName] }
       }
     }
@@ -640,12 +1079,109 @@ export function transformSource(
     return found
   }
 
+  // Helper to build a `<Controller control={...} name={...} render={...} />` JSXElement for direct component binding
+  function buildControllerWrapperEl(ctx, scope, pathExpr, targetComponentExpr, attrs, children) {
+    const controllerTagName = ensureRhfValueImport('Controller')
+    const controlId = requireRHF(ctx, 'control')
+
+    let valuePropName = null
+    const controllerAttrs = [
+      t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
+      t.jsxAttribute(
+        t.jsxIdentifier('name'),
+        t.isStringLiteral(pathExpr) ? pathExpr : t.jsxExpressionContainer(pathExpr),
+      ),
+    ]
+    const passthroughAttrs = []
+
+    for (const attr of attrs) {
+      if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name)) {
+        const name = attr.name.name
+        if (name === 'valueProp') {
+          if (t.isStringLiteral(attr.value)) {
+            valuePropName = attr.value.value
+          } else if (t.isJSXExpressionContainer(attr.value) && t.isStringLiteral(attr.value.expression)) {
+            valuePropName = attr.value.expression.value
+          } else {
+            fail('RHF_DYNAMIC_VALUE_PROP', '"valueProp" must be a string literal.', attr)
+          }
+          continue
+        }
+        if (CONTROLLER_OPTION_PROPS.has(name)) {
+          controllerAttrs.push(attr)
+          continue
+        }
+      }
+      passthroughAttrs.push(attr)
+    }
+
+    // Convert component expression (`PriorityPicker` or `UI.DatePicker`) into JSX tag name
+    const exprToJsxName = (expr) => {
+      if (t.isIdentifier(expr)) return t.jsxIdentifier(expr.name)
+      if (t.isMemberExpression(expr) && !expr.computed && t.isIdentifier(expr.property)) {
+        return t.jsxMemberExpression(exprToJsxName(expr.object), t.jsxIdentifier(expr.property.name))
+      }
+      fail(
+        'RHF_INVALID_AS_COMPONENT',
+        '"as={...}" must reference a component identifier or member expression.',
+        expr,
+      )
+    }
+    const compJsxName = exprToJsxName(targetComponentExpr)
+
+    let renderParam
+    const renderedAttrs = [...passthroughAttrs]
+    if (valuePropName && valuePropName !== 'value') {
+      const valIdent = scope.generateUidIdentifier(ns('cv'))
+      const restIdent = scope.generateUidIdentifier(ns('cr'))
+      renderParam = t.objectPattern([
+        t.objectProperty(
+          t.identifier('field'),
+          t.objectPattern([
+            t.objectProperty(t.identifier('value'), valIdent),
+            t.restElement(restIdent),
+          ]),
+        ),
+      ])
+      renderedAttrs.push(
+        t.jsxAttribute(t.jsxIdentifier(valuePropName), t.jsxExpressionContainer(valIdent)),
+        t.jsxSpreadAttribute(restIdent),
+      )
+    } else {
+      const fieldIdent = scope.generateUidIdentifier(ns('cf'))
+      renderParam = t.objectPattern([t.objectProperty(t.identifier('field'), fieldIdent)])
+      renderedAttrs.push(t.jsxSpreadAttribute(fieldIdent))
+    }
+
+    const selfClosing = !children || children.length === 0
+    const innerEl = t.jsxElement(
+      t.jsxOpeningElement(compJsxName, renderedAttrs, selfClosing),
+      selfClosing ? null : t.jsxClosingElement(t.cloneNode(compJsxName)),
+      selfClosing ? [] : children,
+      selfClosing,
+    )
+
+    controllerAttrs.push(
+      t.jsxAttribute(
+        t.jsxIdentifier('render'),
+        t.jsxExpressionContainer(t.arrowFunctionExpression([renderParam], innerEl)),
+      ),
+    )
+
+    return t.jsxElement(
+      t.jsxOpeningElement(t.jsxIdentifier(controllerTagName), controllerAttrs, true),
+      null,
+      [],
+      true,
+    )
+  }
+
   // Step 3: Transform each form's function body
   for (const ctx of formContexts) {
     const rowBindings = new Map()
 
     // 3a. Dynamic list .map(...) and array methods (supports arbitrary nesting via RHF v8 <FieldArray>)
-    const rowContexts = [] // ordered outer-to-inner so we can wrap nested arrays inside parent row JSX
+    const rowContexts = []
 
     function findOwningRowForDynamicSegments(segments) {
       let lastDyn = null
@@ -699,7 +1235,7 @@ export function transformSource(
 
         if (methodName === 'map') {
           const resolved = resolveFieldExpr(callee.object, ctx, rowBindings)
-          if (!resolved) return
+          if (!resolved || resolved.isRowRoot) return
           const cb = callPath.node.arguments[0]
           if (!t.isArrowFunctionExpression(cb) && !t.isFunctionExpression(cb)) {
             fail(
@@ -782,7 +1318,7 @@ export function transformSource(
 
         if (ARRAY_METHODS.has(methodName)) {
           const resolved = resolveFieldExpr(callee.object, ctx, rowBindings)
-          if (!resolved) return
+          if (!resolved || resolved.isRowRoot) return
           const arrInfo = ensureArrayBinding(resolved.segments, callPath)
           callPath.node.callee = t.memberExpression(
             t.identifier(arrInfo.varName),
@@ -793,7 +1329,6 @@ export function transformSource(
     })
 
     // Wrap inner children of any parent row JSX that uses nested dynamic field arrays in RHF v8 <FieldArray>
-    // (preserving `key={row.key}` directly on the outer row element!)
     for (const rc of [...rowContexts].reverse()) {
       if (rc.nestedArrays.size === 0) continue
       const bodyNode = rc.cbPath.node.body
@@ -852,30 +1387,155 @@ export function transformSource(
       targetJsxEl.children = wrappedChildren
     }
 
-    // 3b. Transform field={...} on native inputs, ErrorMessage, Controller, and custom components
+    // 3b. Transform JSX element bindings:
+    // - `<f.priority as={PriorityPicker} ... />` -> `<Controller ... />`
+    // - `<form bind={f}>` -> `<form onSubmit={handleSubmit(onSubmit)} noValidate>`
+    // - `<FormProvider bind={f}>` -> `<FormProvider {..._form}>`
+    // - `<Controller field/bind={...} as={Comp} />` -> `<Controller ... render={...} />`
+    // - `<CustomComp bind={f.x} />` -> `<Controller ... render={({ field }) => <CustomComp {...field} />} />`
+    // - `<input/select/textarea field/bind={...} />` -> `{...register(...)}`
+    // - `<ErrorMessage field/bind={...} />` / `<Controller field/bind={...} render={...} />`
+    // - `<CustomWidget field={...} />` -> `field={{ control, name }}` (for useController(field))
     ctx.fnScopePath.traverse({
-      JSXOpeningElement(openingPath) {
-        const tagNameNode = openingPath.node.name
+      JSXElement(elPath) {
+        const opening = elPath.node.openingElement
+        const tagNameNode = opening.name
+
+        // 1) `<f.priority as={PriorityPicker} />` or `<row.priority as={PriorityPicker} />`
+        if (t.isJSXMemberExpression(tagNameNode)) {
+          const memberExpr = jsxMemberToExpr(tagNameNode)
+          const resolved = memberExpr && resolveFieldExpr(memberExpr, ctx, rowBindings)
+          if (!resolved) return
+
+          const asAttrIdx = opening.attributes.findIndex(
+            (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'as' }),
+          )
+          if (asAttrIdx === -1) {
+            fail(
+              'RHF_FIELD_ELEMENT_MISSING_AS',
+              `"<${segmentsToKey(resolved.segments)} />" requires an "as={Component}" prop.`,
+              opening,
+            )
+          }
+          const asAttr = opening.attributes[asAttrIdx]
+          if (!t.isJSXExpressionContainer(asAttr.value)) {
+            fail(
+              'RHF_INVALID_AS_COMPONENT',
+              '"as={...}" must be a JSX expression referencing a component.',
+              asAttr,
+            )
+          }
+          const remainingAttrs = opening.attributes.filter((_, i) => i !== asAttrIdx)
+          const controllerEl = buildControllerWrapperEl(
+            ctx,
+            elPath.scope,
+            segmentsToPathExpr(resolved.segments),
+            asAttr.value.expression,
+            remainingAttrs,
+            elPath.node.children,
+          )
+          elPath.replaceWith(controllerEl)
+          return
+        }
+
         if (!t.isJSXIdentifier(tagNameNode)) return
         const tagName = tagNameNode.name
 
-        const fieldAttrIndex = openingPath.node.attributes.findIndex(
-          (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'field' }),
-        )
-        if (fieldAttrIndex === -1) return
+        // 2) `<form bind={f}>`
+        if (tagName === 'form' && ctx.formId) {
+          const bindIdx = opening.attributes.findIndex(
+            (a) =>
+              t.isJSXAttribute(a) &&
+              t.isJSXIdentifier(a.name, { name: 'bind' }) &&
+              t.isJSXExpressionContainer(a.value) &&
+              t.isIdentifier(a.value.expression, { name: ctx.formId }),
+          )
+          if (bindIdx !== -1) {
+            opening.attributes.splice(bindIdx, 1)
+            const onSubmitAttrIdx = opening.attributes.findIndex(
+              (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'onSubmit' }),
+            )
+            const handleSubmitId = requireRHF(ctx, 'handleSubmit')
+            if (onSubmitAttrIdx !== -1) {
+              const existingOnSubmit = opening.attributes[onSubmitAttrIdx]
+              if (t.isJSXExpressionContainer(existingOnSubmit.value)) {
+                const args = [existingOnSubmit.value.expression]
+                if (ctx.onInvalidExpr) args.push(t.cloneNode(ctx.onInvalidExpr))
+                existingOnSubmit.value = t.jsxExpressionContainer(
+                  t.callExpression(handleSubmitId, args),
+                )
+              }
+            } else {
+              if (!ctx.onSubmitExpr) {
+                fail(
+                  'RHF_FORM_BIND_WITHOUT_ONSUBMIT',
+                  '"<form bind={f}>" requires either an "onSubmit" option on useForm() or an "onSubmit" prop on <form>.',
+                  opening,
+                )
+              }
+              const args = [t.cloneNode(ctx.onSubmitExpr)]
+              if (ctx.onInvalidExpr) args.push(t.cloneNode(ctx.onInvalidExpr))
+              opening.attributes.unshift(
+                t.jsxAttribute(
+                  t.jsxIdentifier('onSubmit'),
+                  t.jsxExpressionContainer(t.callExpression(handleSubmitId, args)),
+                ),
+              )
+            }
+            const hasNoValidate = opening.attributes.some(
+              (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'noValidate' }),
+            )
+            if (!hasNoValidate) {
+              opening.attributes.push(t.jsxAttribute(t.jsxIdentifier('noValidate'), null))
+            }
+            return
+          }
+        }
 
-        const fieldAttr = openingPath.node.attributes[fieldAttrIndex]
-        if (!t.isJSXExpressionContainer(fieldAttr.value)) return
-        const expr = fieldAttr.value.expression
-        const resolved = resolveFieldExpr(expr, ctx, rowBindings, { allowValueSegment: true })
+        // 3) `<FormProvider bind={f}>`
+        if (
+          ctx.formId &&
+          ((formProviderLocalName && tagName === formProviderLocalName) || tagName === 'FormProvider')
+        ) {
+          const bindIdx = opening.attributes.findIndex(
+            (a) =>
+              t.isJSXAttribute(a) &&
+              t.isJSXIdentifier(a.name, { name: 'bind' }) &&
+              t.isJSXExpressionContainer(a.value) &&
+              t.isIdentifier(a.value.expression, { name: ctx.formId }),
+          )
+          if (bindIdx !== -1) {
+            const rawFormVar = requireRawFormVar(ctx)
+            opening.attributes.splice(bindIdx, 1, t.jsxSpreadAttribute(rawFormVar))
+            return
+          }
+        }
+
+        // 4) Find `bind={...}` or `field={...}` attribute
+        const attrIndex = opening.attributes.findIndex(
+          (a) =>
+            t.isJSXAttribute(a) &&
+            (t.isJSXIdentifier(a.name, { name: 'bind' }) ||
+              t.isJSXIdentifier(a.name, { name: 'field' })),
+        )
+        if (attrIndex === -1) return
+
+        const attr = opening.attributes[attrIndex]
+        const attrKind = attr.name.name // 'bind' | 'field'
+        if (!t.isJSXExpressionContainer(attr.value)) return
+        const expr = attr.value.expression
+        const resolved = resolveFieldExpr(expr, ctx, rowBindings, {
+          allowValueSegment: true,
+          allowErrorSegment: true,
+        })
 
         if (!resolved) {
           const leaked = exprMentionsStrippedHandle(expr, ctx, rowBindings)
           if (leaked) {
             fail(
               'RHF_DYNAMIC_FIELD_HANDLE',
-              `"field={...}" must be a static field handle (found dynamic expression referencing "${leaked}"). Render two separate elements conditionally instead.`,
-              fieldAttr,
+              `"${attrKind}={...}" must be a static field handle (found dynamic expression referencing "${leaked}"). Render two separate elements conditionally instead.`,
+              attr,
             )
           }
           return
@@ -883,28 +1543,28 @@ export function transformSource(
 
         const pathExpr = segmentsToPathExpr(resolved.segments)
 
-        // Catch invalid native HTML elements like `<div field={email} />`
+        // Catch invalid native HTML elements like `<div field={email} />` or `<div bind={f.email} />`
         if (isLowercaseHtmlTag(tagName) && !NATIVE_FIELD_TAGS.has(tagName)) {
           fail(
             'RHF_INVALID_NATIVE_ELEMENT',
-            `"field={...}" is only valid on <input>, <select>, <textarea>, or custom components — not <${tagName}>.`,
-            openingPath.node,
+            `"${attrKind}={...}" is only valid on <input>, <select>, <textarea>, or custom components — not <${tagName}>.`,
+            opening,
           )
         }
 
+        // 5) Native `<input>`, `<select>`, `<textarea>`
         if (NATIVE_FIELD_TAGS.has(tagName)) {
-          // Reject combining `field={...}` and `{...register(...)}` on the same element
           const registerName = ctx.existingRHFKeys.get('register') ?? 'register'
-          for (const attr of openingPath.node.attributes) {
+          for (const a of opening.attributes) {
             if (
-              t.isJSXSpreadAttribute(attr) &&
-              t.isCallExpression(attr.argument) &&
-              t.isIdentifier(attr.argument.callee, { name: registerName })
+              t.isJSXSpreadAttribute(a) &&
+              t.isCallExpression(a.argument) &&
+              t.isIdentifier(a.argument.callee, { name: registerName })
             ) {
               fail(
                 'RHF_DUPLICATE_REGISTER',
-                'Do not combine "field={...}" and "{...register(...)}" on the same element.',
-                attr,
+                `Do not combine "${attrKind}={...}" and "{...register(...)}" on the same element.`,
+                a,
               )
             }
           }
@@ -913,38 +1573,38 @@ export function transformSource(
           let inputType = null
           const nextAttrs = []
 
-          for (let i = 0; i < openingPath.node.attributes.length; i++) {
-            const attr = openingPath.node.attributes[i]
-            if (i === fieldAttrIndex) continue
-            if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name)) {
-              const attrName = attr.name.name
-              if (attrName === 'type' && t.isStringLiteral(attr.value)) {
-                inputType = attr.value.value
-                nextAttrs.push(attr)
+          for (let i = 0; i < opening.attributes.length; i++) {
+            const a = opening.attributes[i]
+            if (i === attrIndex) continue
+            if (t.isJSXAttribute(a) && t.isJSXIdentifier(a.name)) {
+              const attrName = a.name.name
+              if (attrName === 'type' && t.isStringLiteral(a.value)) {
+                inputType = a.value.value
+                nextAttrs.push(a)
                 continue
               }
               if (attrName === 'shouldUnregister') {
                 const val =
-                  attr.value === null
+                  a.value === null
                     ? t.booleanLiteral(true)
-                    : t.isJSXExpressionContainer(attr.value)
-                      ? attr.value.expression
+                    : t.isJSXExpressionContainer(a.value)
+                      ? a.value.expression
                       : t.booleanLiteral(true)
                 registerOpts.push(t.objectProperty(t.identifier('shouldUnregister'), val))
                 continue
               }
-              if (attrName === 'deps' && t.isJSXExpressionContainer(attr.value)) {
-                const depsExpr = attr.value.expression
+              if (attrName === 'deps' && t.isJSXExpressionContainer(a.value)) {
+                const depsExpr = a.value.expression
                 if (t.isArrayExpression(depsExpr)) {
                   const mapped = depsExpr.elements.map((el) => {
-                    const r = el && resolveFieldExpr(el, ctx, rowBindings, { allowValueSegment: true })
+                    const r = el && resolveFieldExpr(el, ctx, rowBindings)
                     return r ? segmentsToPathExpr(r.segments) : el
                   })
                   registerOpts.push(
                     t.objectProperty(t.identifier('deps'), t.arrayExpression(mapped)),
                   )
                 } else {
-                  const r = resolveFieldExpr(depsExpr, ctx, rowBindings, { allowValueSegment: true })
+                  const r = resolveFieldExpr(depsExpr, ctx, rowBindings)
                   registerOpts.push(
                     t.objectProperty(
                       t.identifier('deps'),
@@ -955,7 +1615,7 @@ export function transformSource(
                 continue
               }
             }
-            nextAttrs.push(attr)
+            nextAttrs.push(a)
           }
 
           if (inputType === 'number' || inputType === 'range') {
@@ -973,19 +1633,15 @@ export function transformSource(
             ? [pathExpr, t.objectExpression(registerOpts)]
             : [pathExpr]
           nextAttrs.push(t.jsxSpreadAttribute(t.callExpression(registerId, args)))
-          openingPath.node.attributes = nextAttrs
+          opening.attributes = nextAttrs
           return
         }
 
-        if (
-          (errorMessageLocalName && tagName === errorMessageLocalName) ||
-          (controllerLocalName && tagName === controllerLocalName) ||
-          tagName === 'ErrorMessage' ||
-          tagName === 'Controller'
-        ) {
+        // 6) `<ErrorMessage field/bind={...} />`
+        if ((errorMessageLocalName && tagName === errorMessageLocalName) || tagName === 'ErrorMessage') {
           const controlId = requireRHF(ctx, 'control')
-          openingPath.node.attributes.splice(
-            fieldAttrIndex,
+          opening.attributes.splice(
+            attrIndex,
             1,
             t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
             t.jsxAttribute(
@@ -996,8 +1652,65 @@ export function transformSource(
           return
         }
 
+        // 7) `<Controller field/bind={...} ... />` (with either `render={...}` OR `as={Comp}`)
+        if ((controllerLocalName && tagName === controllerLocalName) || tagName === 'Controller') {
+          const asAttrIdx = opening.attributes.findIndex(
+            (a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: 'as' }),
+          )
+          if (asAttrIdx !== -1) {
+            const asAttr = opening.attributes[asAttrIdx]
+            if (!t.isJSXExpressionContainer(asAttr.value)) {
+              fail(
+                'RHF_INVALID_AS_COMPONENT',
+                '"as={...}" must be a JSX expression referencing a component.',
+                asAttr,
+              )
+            }
+            const remainingAttrs = opening.attributes.filter(
+              (_, i) => i !== attrIndex && i !== asAttrIdx,
+            )
+            const controllerEl = buildControllerWrapperEl(
+              ctx,
+              elPath.scope,
+              pathExpr,
+              asAttr.value.expression,
+              remainingAttrs,
+              elPath.node.children,
+            )
+            elPath.replaceWith(controllerEl)
+            return
+          }
+          const controlId = requireRHF(ctx, 'control')
+          opening.attributes.splice(
+            attrIndex,
+            1,
+            t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
+            t.jsxAttribute(
+              t.jsxIdentifier('name'),
+              t.isStringLiteral(pathExpr) ? pathExpr : t.jsxExpressionContainer(pathExpr),
+            ),
+          )
+          return
+        }
+
+        // 8) `<PriorityPicker bind={f.priority} />` -> auto-wrap in `<Controller>`!
+        if (attrKind === 'bind') {
+          const remainingAttrs = opening.attributes.filter((_, i) => i !== attrIndex)
+          const controllerEl = buildControllerWrapperEl(
+            ctx,
+            elPath.scope,
+            pathExpr,
+            t.identifier(tagName),
+            remainingAttrs,
+            elPath.node.children,
+          )
+          elPath.replaceWith(controllerEl)
+          return
+        }
+
+        // 9) `<CustomWidget field={checkIn} />` -> pass `{ control, name }` for consumer `useController(field)`
         const controlId = requireRHF(ctx, 'control')
-        fieldAttr.value = t.jsxExpressionContainer(
+        attr.value = t.jsxExpressionContainer(
           t.objectExpression([
             t.objectProperty(
               t.identifier('control'),
@@ -1011,7 +1724,8 @@ export function transformSource(
       },
     })
 
-    // 3c. Transform `submit` references and field-for-name method calls
+    // 3c. Transform `submit`, `f.submit`, field-for-name method calls (`setError(email, ...)` and `f.setError(f.email, ...)`)
+    //     and raw RHF method/property accesses on `f` (`f.reset(...)`, `f.control`, etc.)
     ctx.fnScopePath.traverse({
       Identifier(idPath) {
         if (!ctx.submitId || idPath.node.name !== ctx.submitId) return
@@ -1025,22 +1739,365 @@ export function transformSource(
         idPath.replaceWith(t.callExpression(handleSubmitId, args))
       },
       CallExpression(callPath) {
-        if (!t.isIdentifier(callPath.node.callee)) return
-        const localName = callPath.node.callee.name
-        if (!ctx.methodBindings.has(localName)) return
+        let methodName = null
+        let isFormMemberCall = false
+        if (t.isIdentifier(callPath.node.callee) && ctx.methodBindings.has(callPath.node.callee.name)) {
+          methodName = ctx.methodBindings.get(callPath.node.callee.name)
+        } else if (
+          ctx.formId &&
+          t.isMemberExpression(callPath.node.callee) &&
+          !callPath.node.callee.computed &&
+          t.isIdentifier(callPath.node.callee.object, { name: ctx.formId }) &&
+          t.isIdentifier(callPath.node.callee.property) &&
+          FIELD_FOR_NAME_METHODS.has(callPath.node.callee.property.name)
+        ) {
+          methodName = callPath.node.callee.property.name
+          isFormMemberCall = true
+        }
+        if (!methodName) return
+
         const firstArg = callPath.node.arguments[0]
-        if (!firstArg) return
-        if (t.isArrayExpression(firstArg)) {
-          firstArg.elements = firstArg.elements.map((el) => {
-            const r = el && resolveFieldExpr(el, ctx, rowBindings, { allowValueSegment: true })
-            return r ? segmentsToPathExpr(r.segments) : el
-          })
+        if (firstArg) {
+          if (t.isArrayExpression(firstArg)) {
+            firstArg.elements = firstArg.elements.map((el) => {
+              const r = el && resolveFieldExpr(el, ctx, rowBindings)
+              return r ? segmentsToPathExpr(r.segments) : el
+            })
+          } else {
+            const resolved = resolveFieldExpr(firstArg, ctx, rowBindings)
+            if (resolved) {
+              callPath.node.arguments[0] = segmentsToPathExpr(resolved.segments)
+            }
+          }
+        }
+        if (isFormMemberCall) {
+          callPath.node.callee = requireRHF(ctx, methodName)
+        }
+      },
+      MemberExpression(memPath) {
+        if (!ctx.formId) return
+        if (memPath.node.computed) return
+        if (!t.isIdentifier(memPath.node.object, { name: ctx.formId })) return
+        if (!t.isIdentifier(memPath.node.property)) return
+        const propName = memPath.node.property.name
+        if (propName === 'submit') {
+          if (!ctx.onSubmitExpr) {
+            fail(
+              'RHF_SUBMIT_WITHOUT_ONSUBMIT',
+              `"${ctx.formId}.submit" requires an "onSubmit" option in useForm().`,
+              memPath.node,
+            )
+          }
+          const handleSubmitId = requireRHF(ctx, 'handleSubmit')
+          const args = [t.cloneNode(ctx.onSubmitExpr)]
+          if (ctx.onInvalidExpr) args.push(t.cloneNode(ctx.onInvalidExpr))
+          memPath.replaceWith(t.callExpression(handleSubmitId, args))
           return
         }
-        const resolved = resolveFieldExpr(firstArg, ctx, rowBindings, { allowValueSegment: true })
-        if (resolved) {
-          callPath.node.arguments[0] = segmentsToPathExpr(resolved.segments)
+        if (RHF_RETURN_KEYS.has(propName)) {
+          memPath.replaceWith(requireRHF(ctx, propName))
         }
+      },
+    })
+
+    // 3d-err. Transform `<field>.error` reads into RHF v8 `<ErrorMessage>` or `<FormState>` (or hoisted `useFormState`)
+    const matchErrorAccess = (memPath) => {
+      if (!memPath.isMemberExpression()) return null
+      if (memPath.node.computed || !t.isIdentifier(memPath.node.property, { name: 'error' })) {
+        return null
+      }
+      if (
+        memPath.parentPath.isMemberExpression() &&
+        memPath.parentPath.node.object === memPath.node &&
+        !memPath.parentPath.node.computed &&
+        t.isIdentifier(memPath.parentPath.node.property, { name: 'error' })
+      ) {
+        return null
+      }
+      return resolveFieldExpr(memPath.node.object, ctx, rowBindings, {
+        allowValueSegment: true,
+        allowErrorSegment: true,
+      })
+    }
+
+    ctx.fnScopePath.traverse({
+      JSXElement(elPath) {
+        const errorReads = []
+        const seenKeys = new Map()
+        const attrPaths = elPath.get('openingElement.attributes')
+
+        for (const attrPath of attrPaths) {
+          attrPath.traverse({
+            Function(fnPath) {
+              fnPath.skip()
+            },
+            MemberExpression(memPath) {
+              const resolved = matchErrorAccess(memPath)
+              if (!resolved) return
+              const key = segmentsToKey(resolved.segments)
+              if (!seenKeys.has(key)) seenKeys.set(key, resolved.segments)
+              errorReads.push({ memPath, segments: resolved.segments })
+            },
+          })
+        }
+
+        if (errorReads.length === 0) return
+
+        // Also absorb any `.error` reads inside the element's children (outside nested functions)
+        for (const childPath of elPath.get('children')) {
+          childPath.traverse({
+            Function(fnPath) {
+              fnPath.skip()
+            },
+            MemberExpression(memPath) {
+              const resolved = matchErrorAccess(memPath)
+              if (!resolved) return
+              const key = segmentsToKey(resolved.segments)
+              if (!seenKeys.has(key)) seenKeys.set(key, resolved.segments)
+              errorReads.push({ memPath, segments: resolved.segments })
+            },
+          })
+        }
+
+        const errorsIdent = elPath.scope.generateUidIdentifier(ns('errors'))
+        for (const read of errorReads) {
+          read.memPath.replaceWith(buildErrorMessageAccess(errorsIdent, read.segments))
+        }
+
+        const controlId = requireRHF(ctx, 'control')
+        const formStateTagName = ensureRhfValueImport('FormState')
+        const entries = [...seenKeys.values()]
+        const nameAttrVal =
+          entries.length === 1
+            ? (() => {
+                const pe = segmentsToPathExpr(entries[0])
+                return t.isStringLiteral(pe) ? pe : t.jsxExpressionContainer(pe)
+              })()
+            : t.jsxExpressionContainer(t.arrayExpression(entries.map((s) => segmentsToPathExpr(s))))
+
+        const renderParam = t.objectPattern([t.objectProperty(t.identifier('errors'), errorsIdent)])
+        const fsEl = t.jsxElement(
+          t.jsxOpeningElement(
+            t.jsxIdentifier(formStateTagName),
+            [
+              t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
+              t.jsxAttribute(t.jsxIdentifier('name'), nameAttrVal),
+              t.jsxAttribute(
+                t.jsxIdentifier('render'),
+                t.jsxExpressionContainer(
+                  t.arrowFunctionExpression([renderParam], t.cloneNode(elPath.node)),
+                ),
+              ),
+            ],
+            true,
+          ),
+          null,
+          [],
+          true,
+        )
+        elPath.replaceWith(fsEl)
+        elPath.skip()
+      },
+      JSXExpressionContainer(containerPath) {
+        if (containerPath.parentPath.isJSXAttribute()) return
+        const exprPath = containerPath.get('expression')
+
+        // Fast path 1: `{f.email.error}` -> `<ErrorMessage control={_control} name="email" />`
+        if (exprPath.isMemberExpression()) {
+          const resolved = matchErrorAccess(exprPath)
+          if (resolved) {
+            const controlId = requireRHF(ctx, 'control')
+            const errTagName = ensureRhfValueImport('ErrorMessage')
+            const pathExpr = segmentsToPathExpr(resolved.segments)
+            containerPath.replaceWith(
+              t.jsxElement(
+                t.jsxOpeningElement(
+                  t.jsxIdentifier(errTagName),
+                  [
+                    t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
+                    t.jsxAttribute(
+                      t.jsxIdentifier('name'),
+                      t.isStringLiteral(pathExpr) ? pathExpr : t.jsxExpressionContainer(pathExpr),
+                    ),
+                  ],
+                  true,
+                ),
+                null,
+                [],
+                true,
+              ),
+            )
+            containerPath.skip()
+            return
+          }
+        }
+
+        // Fast path 2: `{f.email.error && <p>{f.email.error}</p>}` ->
+        // `<ErrorMessage control={_control} name="email" render={({ message: _err }) => <p>{_err}</p>} />`
+        if (exprPath.isLogicalExpression({ operator: '&&' })) {
+          const leftPath = exprPath.get('left')
+          const resolvedLeft = leftPath.isMemberExpression() ? matchErrorAccess(leftPath) : null
+          if (resolvedLeft) {
+            const targetKey = segmentsToKey(resolvedLeft.segments)
+            const rightPath = exprPath.get('right')
+            const matchingRights = []
+            let hasOtherErrorRead = false
+
+            rightPath.traverse({
+              Function(fnPath) {
+                fnPath.skip()
+              },
+              MemberExpression(memPath) {
+                const r = matchErrorAccess(memPath)
+                if (!r) return
+                if (segmentsToKey(r.segments) === targetKey) {
+                  matchingRights.push(memPath)
+                } else {
+                  hasOtherErrorRead = true
+                }
+              },
+            })
+
+            if (!hasOtherErrorRead) {
+              const msgIdent = containerPath.scope.generateUidIdentifier(ns('err'))
+              for (const mp of matchingRights) {
+                mp.replaceWith(t.cloneNode(msgIdent))
+              }
+              const controlId = requireRHF(ctx, 'control')
+              const errTagName = ensureRhfValueImport('ErrorMessage')
+              const pathExpr = segmentsToPathExpr(resolvedLeft.segments)
+              const renderParam = t.objectPattern([
+                t.objectProperty(t.identifier('message'), msgIdent),
+              ])
+              containerPath.replaceWith(
+                t.jsxElement(
+                  t.jsxOpeningElement(
+                    t.jsxIdentifier(errTagName),
+                    [
+                      t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
+                      t.jsxAttribute(
+                        t.jsxIdentifier('name'),
+                        t.isStringLiteral(pathExpr) ? pathExpr : t.jsxExpressionContainer(pathExpr),
+                      ),
+                      t.jsxAttribute(
+                        t.jsxIdentifier('render'),
+                        t.jsxExpressionContainer(
+                          t.arrowFunctionExpression([renderParam], rightPath.node),
+                        ),
+                      ),
+                    ],
+                    true,
+                  ),
+                  null,
+                  [],
+                  true,
+                ),
+              )
+              containerPath.skip()
+              return
+            }
+          }
+        }
+
+        // General path: `{f.email.error ? ... : <small>ok</small>}` or multi-field `{f.a.error || f.b.error}`
+        const errorReads = []
+        const seenKeys = new Map()
+        containerPath.traverse({
+          JSXElement(nestedEl) {
+            nestedEl.skip()
+          },
+          MemberExpression(memPath) {
+            let cur = memPath.parentPath
+            while (cur && cur !== containerPath) {
+              if (cur.isFunction()) return
+              cur = cur.parentPath
+            }
+            const resolved = matchErrorAccess(memPath)
+            if (!resolved) return
+            const key = segmentsToKey(resolved.segments)
+            if (!seenKeys.has(key)) seenKeys.set(key, resolved.segments)
+            errorReads.push({ memPath, segments: resolved.segments })
+          },
+        })
+
+        if (errorReads.length === 0) return
+
+        const errorsIdent = containerPath.scope.generateUidIdentifier(ns('errors'))
+        for (const read of errorReads) {
+          read.memPath.replaceWith(buildErrorMessageAccess(errorsIdent, read.segments))
+        }
+
+        const controlId = requireRHF(ctx, 'control')
+        const formStateTagName = ensureRhfValueImport('FormState')
+        const entries = [...seenKeys.values()]
+        const nameAttrVal =
+          entries.length === 1
+            ? (() => {
+                const pe = segmentsToPathExpr(entries[0])
+                return t.isStringLiteral(pe) ? pe : t.jsxExpressionContainer(pe)
+              })()
+            : t.jsxExpressionContainer(t.arrayExpression(entries.map((s) => segmentsToPathExpr(s))))
+        const renderParam = t.objectPattern([t.objectProperty(t.identifier('errors'), errorsIdent)])
+
+        containerPath.replaceWith(
+          t.jsxElement(
+            t.jsxOpeningElement(
+              t.jsxIdentifier(formStateTagName),
+              [
+                t.jsxAttribute(t.jsxIdentifier('control'), t.jsxExpressionContainer(controlId)),
+                t.jsxAttribute(t.jsxIdentifier('name'), nameAttrVal),
+                t.jsxAttribute(
+                  t.jsxIdentifier('render'),
+                  t.jsxExpressionContainer(
+                    t.arrowFunctionExpression([renderParam], containerPath.node.expression),
+                  ),
+                ),
+              ],
+              true,
+            ),
+            null,
+            [],
+            true,
+          ),
+        )
+        containerPath.skip()
+      },
+    })
+
+    // Non-JSX `<field>.error` reads
+    ctx.fnScopePath.traverse({
+      MemberExpression(memPath) {
+        const resolved = matchErrorAccess(memPath)
+        if (!resolved) return
+        let cur = memPath.parentPath
+        while (cur && cur !== ctx.fnScopePath) {
+          if (
+            cur.isFunction() ||
+            cur.isIfStatement() ||
+            cur.isSwitchStatement() ||
+            cur.isForStatement() ||
+            cur.isWhileStatement()
+          ) {
+            fail(
+              'RHF_ERROR_IN_CALLBACK_OR_BRANCH',
+              `Cannot read "${segmentsToKey(resolved.segments)}.error" inside a nested function or conditional. Use getFieldState() or formState.errors instead.`,
+              memPath.node,
+            )
+          }
+          cur = cur.parentPath
+        }
+
+        if (!ctx.hoistedFormStateVar) {
+          requireRHF(ctx, 'control')
+          ensureRhfValueImport('useFormState')
+          ctx.hoistedFormStateVar = ctx.fnScope.generateUidIdentifier(ns('formState')).name
+        }
+        memPath.replaceWith(
+          buildErrorMessageAccess(
+            t.memberExpression(t.identifier(ctx.hoistedFormStateVar), t.identifier('errors')),
+            resolved.segments,
+          ),
+        )
       },
     })
 
@@ -1087,8 +2144,7 @@ export function transformSource(
 
         if (watchReads.length === 0) return
 
-        // Also absorb any `.value` reads in the element's children (outside nested functions)
-        // so `<button disabled={!email.value}>Send to {email.value}</button>` compiles to one `<Watch>`.
+        // Absorb any `.value` reads in the element's children (outside nested functions)
         for (const childPath of elPath.get('children')) {
           childPath.traverse({
             Function(fnPath) {
@@ -1189,7 +2245,6 @@ export function transformSource(
             ) {
               return
             }
-            // Do not hijack `.value` inside an inline event handler nested inside JSX (let the non-JSX check error clearly!)
             let cur = memPath.parentPath
             while (cur && cur !== containerPath) {
               if (cur.isFunction()) return
@@ -1316,8 +2371,9 @@ export function transformSource(
       },
     })
 
-    // 3e. Transform `state.<prop>` (and destructured `state: { isSubmitting }`) into isolated `<FormState>` / `useFormState`
-    const hasState = Boolean(ctx.stateId || ctx.stateBindings.size > 0)
+    // 3e. Transform `state.<prop>`, `f.state.<prop>`, `f.<formStateShortcut>`, and destructured `isSubmitting`
+    //     into isolated `<FormState>` / `useFormState`
+    const hasState = Boolean(ctx.stateId || ctx.stateBindings.size > 0 || ctx.formId)
     if (hasState) {
       const matchStateAccess = (path) => {
         if (
@@ -1326,6 +2382,28 @@ export function transformSource(
           !path.node.computed &&
           t.isIdentifier(path.node.object, { name: ctx.stateId }) &&
           t.isIdentifier(path.node.property)
+        ) {
+          return path.node.property.name
+        }
+        if (
+          ctx.formId &&
+          path.isMemberExpression() &&
+          !path.node.computed &&
+          t.isMemberExpression(path.node.object) &&
+          !path.node.object.computed &&
+          t.isIdentifier(path.node.object.object, { name: ctx.formId }) &&
+          t.isIdentifier(path.node.object.property, { name: 'state' }) &&
+          t.isIdentifier(path.node.property)
+        ) {
+          return path.node.property.name
+        }
+        if (
+          ctx.formId &&
+          path.isMemberExpression() &&
+          !path.node.computed &&
+          t.isIdentifier(path.node.object, { name: ctx.formId }) &&
+          t.isIdentifier(path.node.property) &&
+          FORM_STATE_SHORTCUTS.has(path.node.property.name)
         ) {
           return path.node.property.name
         }
@@ -1356,7 +2434,10 @@ export function transformSource(
                 const propName = matchStateAccess(innerPath)
                 if (!propName) return
                 if (!stateProps.has(propName)) {
-                  stateProps.set(propName, elPath.scope.generateUidIdentifier(ns(`fs_${propName}`)).name)
+                  stateProps.set(
+                    propName,
+                    elPath.scope.generateUidIdentifier(ns(`fs_${propName}`)).name,
+                  )
                 }
                 matchedPaths.push({ path: innerPath, propName })
                 innerPath.skip()
@@ -1366,9 +2447,6 @@ export function transformSource(
 
           if (matchedPaths.length === 0) return
 
-          // Also absorb any `state.*` reads in the element's children (outside nested functions)
-          // so `<button disabled={state.isSubmitting}>{state.isSubmitting ? '...' : 'Save'}</button>`
-          // compiles into a single `<FormState>` boundary.
           for (const childPath of elPath.get('children')) {
             childPath.traverse({
               enter(innerPath) {
@@ -1528,9 +2606,7 @@ export function transformSource(
     // 3f. Finalize `useForm` destructuring & insert hoisted hooks
     const hoistedStatements = []
 
-    if (ctx.hasRestDestructure && ctx.tempFormVarName) {
-      // Preserve 100% of RHF's return properties in `...rest` AND destructure injected keys
-      // separately so RHF v8 method references remain React Compiler safe.
+    if ((ctx.hasRestDestructure || ctx.needsRawFormVar) && ctx.tempFormVarName) {
       const initCall = t.cloneNode(ctx.declaratorPath.node.init)
       ctx.declaratorPath.node.id = t.identifier(ctx.tempFormVarName)
       ctx.declaratorPath.node.init = initCall
@@ -1553,14 +2629,16 @@ export function transformSource(
           ]),
         )
       }
-      hoistedStatements.push(
-        t.variableDeclaration('const', [
-          t.variableDeclarator(
-            t.objectPattern(ctx.keptProps),
-            t.identifier(ctx.tempFormVarName),
-          ),
-        ]),
-      )
+      if (ctx.keptProps.length > 0) {
+        hoistedStatements.push(
+          t.variableDeclaration('const', [
+            t.variableDeclarator(
+              t.objectPattern(ctx.keptProps),
+              t.identifier(ctx.tempFormVarName),
+            ),
+          ]),
+        )
+      }
     } else {
       const finalProps = [...ctx.keptProps]
       for (const [rhfKey, localName] of ctx.injectedRHFKeys.entries()) {
@@ -1649,15 +2727,12 @@ export function transformSource(
     }
 
     // 3g. Post-pass safety gate: fail at build time if ANY reference to a stripped macro binding escaped!
-    // Guarantees zero silent runtime `ReferenceError`s.
     ctx.fnScopePath.scope.crawl()
     ctx.fnScopePath.traverse({
       Identifier(idPath) {
         if (!ctx.strippedLocalNames.has(idPath.node.name)) return
         if (!idPath.isReferencedIdentifier()) return
-        // TypeScript type positions (e.g. `(email: string) => void`) are erased at runtime
         if (idPath.findParent((p) => p.isTSType() || p.isTSTypeAnnotation())) return
-        // Ignore if shadowed by a closer binding inside a nested scope
         const b = idPath.scope.getBinding(idPath.node.name)
         if (b && b.scope !== ctx.fnScope) return
         fail(
@@ -1670,11 +2745,24 @@ export function transformSource(
   }
 
   // Step 4: Rewrite macro import -> pure 'react-hook-form' (+ optional aliased standardSchemaResolver)
+  // Drop `Form` import if it was only used for macro `<Form schema={...}>` and no longer referenced.
+  let keepFormImport = true
+  if (usedMacroFormComponent && formComponentLocalName) {
+    programScope.crawl()
+    const formBinding = programScope.getBinding(formComponentLocalName)
+    if (!formBinding || formBinding.referencePaths.length === 0) {
+      keepFormImport = false
+    }
+  }
+
   const keptSpecifiers = macroImportPath.node.specifiers.filter((spec) => {
     if (!t.isImportSpecifier(spec)) return true
     const imported = t.isIdentifier(spec.imported) ? spec.imported.name : spec.imported.value
     const isType = macroImportPath.node.importKind === 'type' || spec.importKind === 'type'
     if (isType && MACRO_ONLY_TYPES.has(imported)) return false
+    if (!isType && !keepFormImport && imported === 'Form' && spec.local.name === formComponentLocalName) {
+      return false
+    }
     return true
   })
 

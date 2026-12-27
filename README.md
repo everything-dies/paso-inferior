@@ -22,19 +22,24 @@ It continues the compile-time form ergonomics lineage of:
 
 ## Before & After
 
-### Plain React Hook Form v8
+### Plain React Hook Form v8 (49 lines, 6 imports)
 
 ```tsx
-import { ErrorMessage, Watch, useFieldArray, useForm } from 'react-hook-form'
+import { Controller, ErrorMessage, FormState, Watch, useFieldArray, useForm } from 'react-hook-form'
 import { standardSchemaResolver } from '@hookform/resolvers/standard-schema'
 
 const { register, control, handleSubmit } = useForm({
   resolver: standardSchemaResolver(schema),
-  defaultValues: { showMore: false, email: '', passengers: [{ name: '' }] },
+  defaultValues: { priority: 'normal', showMore: false, email: '', passengers: [{ name: '' }] },
 })
 const { fields, append, remove } = useFieldArray({ control, name: 'passengers' })
 
 <form onSubmit={handleSubmit(save)} noValidate>
+  <Controller
+    control={control}
+    name="priority"
+    render={({ field }) => <PriorityPicker {...field} />}
+  />
   <input type="checkbox" {...register('showMore')} />
   <Watch
     control={control}
@@ -56,45 +61,51 @@ const { fields, append, remove } = useFieldArray({ control, name: 'passengers' }
     </div>
   ))}
   <button type="button" onClick={() => append({ name: '' })}>Add</button>
-  <button type="submit">Save</button>
+  <FormState
+    control={control}
+    render={({ isSubmitting }) => (
+      <button type="submit" disabled={isSubmitting}>
+        {isSubmitting ? 'Saving...' : 'Save'}
+      </button>
+    )}
+  />
 </form>
 ```
 
-### With `@everything-dies/paso-inferior`
+### With `@everything-dies/paso-inferior` (23 lines, 1 import, 0 B runtime)
 
 ```tsx
-import { ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+import { useForm } from '@everything-dies/paso-inferior'
 
-const {
-  fields: { showMore, email, passengers },
-  submit,
-} = useForm({
-  schema,
-  defaultValues: { showMore: false, email: '', passengers: [{ name: '' }] },
+const f = useForm(schema, {
+  defaultValues: { priority: 'normal', showMore: false, email: '', passengers: [{ name: '' }] },
   onSubmit: save,
 })
 
-<form onSubmit={submit} noValidate>
-  <input type="checkbox" field={showMore} />
-  {showMore.value && (
+<form bind={f}>
+  <f.priority as={PriorityPicker} />
+  <input type="checkbox" bind={f.showMore} />
+  {f.showMore.value && (
     <>
-      <input field={email} shouldUnregister />
-      <ErrorMessage field={email} as="p" />
+      <input bind={f.email} shouldUnregister />
+      {f.email.error && <p>{f.email.error}</p>}
     </>
   )}
-  {passengers.map((row) => (
+  {f.passengers.map((row) => (
     <div key={row.key}>
-      <input field={row.fields.name} />
-      <ErrorMessage field={row.fields.name} as="p" />
+      <input bind={row.name} />
+      {row.name.error && <p>{row.name.error}</p>}
       <button type="button" onClick={row.remove}>Remove</button>
     </div>
   ))}
-  <button type="button" onClick={() => passengers.append({ name: '' })}>Add</button>
-  <button type="submit">Save</button>
+  <button type="button" onClick={() => f.passengers.append({ name: '' })}>Add</button>
+  <button type="submit" disabled={f.isSubmitting}>
+    {f.isSubmitting ? 'Saving...' : 'Save'}
+  </button>
 </form>
 ```
 
-Both destructured (`fields: { email }`) and dot-accessed (`fields.user.email`) styles work identically.
+Flat handles (`const f = useForm(...)`), destructured handles (`const { fields: { email } } = useForm(...)`), and zero-hook `<Form schema={...}>{(f) => ...}</Form>` all compile to identical pure React Hook Form v8 code.
 
 ---
 

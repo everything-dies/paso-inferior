@@ -13,6 +13,7 @@ import { ImperativeActionsForm } from '../fixtures/case8-imperative'
 import { OrderTransformForm } from '../fixtures/case9-transforms'
 import { ArticleEditorForm } from '../fixtures/case10-provider-dirty'
 import { TripManifestForm } from '../fixtures/case11-nested-array-attr-watch'
+import { ConciseBookingForm, ZeroHookForm } from '../fixtures/case12-v02-ergonomics'
 
 import src1 from '../fixtures/case1-basic.tsx?raw'
 import src2 from '../fixtures/case2-controlled.tsx?raw'
@@ -25,6 +26,7 @@ import src8 from '../fixtures/case8-imperative.tsx?raw'
 import src9 from '../fixtures/case9-transforms.tsx?raw'
 import src10 from '../fixtures/case10-provider-dirty.tsx?raw'
 import src11 from '../fixtures/case11-nested-array-attr-watch.tsx?raw'
+import src12 from '../fixtures/case12-v02-ergonomics.tsx?raw'
 
 import out1 from '../tmp/compiled/case1-basic.tsx?raw'
 import out2 from '../tmp/compiled/case2-controlled.tsx?raw'
@@ -37,6 +39,7 @@ import out8 from '../tmp/compiled/case8-imperative.tsx?raw'
 import out9 from '../tmp/compiled/case9-transforms.tsx?raw'
 import out10 from '../tmp/compiled/case10-provider-dirty.tsx?raw'
 import out11 from '../tmp/compiled/case11-nested-array-attr-watch.tsx?raw'
+import out12 from '../tmp/compiled/case12-v02-ergonomics.tsx?raw'
 
 // --- 8 Side-by-Side RHF v8 Docs Mirror Pairs ---
 import { QuickStartPlain } from '../docs-mirror/01-quick-start.plain'
@@ -110,7 +113,7 @@ const DOC_GUIDES: DocGuide[] = [
     rhfPath: '/get-started#Quickstart',
     rhfUrl: 'https://react-hook-form.com/get-started#Quickstart',
     summary:
-      'No {...register("email")} spread, no repeated string path, and no resolver wrapper import. Compiles 1:1 to standardSchemaResolver + register + ErrorMessage.',
+      'Zero-hook <Form schema={...}>{(f) => ...}</Form> with bind={f.email} and inline {f.email.error && <p>...</p>} — 1 import, compiles to useForm + standardSchemaResolver + register + ErrorMessage.',
     plainSource: doc1Plain,
     pasoSource: doc1Paso,
     compiledSource: doc1Compiled,
@@ -140,7 +143,7 @@ const DOC_GUIDES: DocGuide[] = [
     rhfPath: '/docs/usecontroller/controller',
     rhfUrl: 'https://react-hook-form.com/docs/usecontroller/controller',
     summary:
-      'Custom controlled widgets keep 100% consumer-owned markup while dropping control={control} + name="priority" in favor of a single typed field={priority} handle.',
+      'Direct <f.priority as={PriorityPicker} /> kills the 10-line <Controller render={...} /> wrapper while keeping strict TypeScript prop checking and 100% consumer-owned markup.',
     plainSource: doc3Plain,
     pasoSource: doc3Paso,
     compiledSource: doc3Compiled,
@@ -166,7 +169,7 @@ const DOC_GUIDES: DocGuide[] = [
     rhfPath: '/docs/useformstate/formstate',
     rhfUrl: 'https://react-hook-form.com/docs/useformstate/formstate',
     summary:
-      'Read state.isDirty and state.isSubmitting inline — each JSX node compiles into its own RHF v8 <FormState> boundary without subscribing the parent component.',
+      'Read f.isDirty and f.isSubmitting inline on the flat handle — each JSX node compiles into its own RHF v8 <FormState> boundary without subscribing the parent component.',
     plainSource: doc5Plain,
     pasoSource: doc5Paso,
     compiledSource: doc5Compiled,
@@ -193,7 +196,7 @@ const DOC_GUIDES: DocGuide[] = [
     rhfPath: '/docs/useformstate/errormessage',
     rhfUrl: 'https://react-hook-form.com/docs/useformstate/errormessage',
     summary:
-      'Pass field={username} or field={code} to RHF v8 built-in <ErrorMessage>. Works with both as="p" and custom render={({ message }) => ...}.',
+      'Write {f.username.error && <p>{f.username.error}</p>} inline — compiles directly into RHF v8 <ErrorMessage> with zero ErrorMessage import.',
     plainSource: doc6Plain,
     pasoSource: doc6Paso,
     compiledSource: doc6Compiled,
@@ -210,7 +213,7 @@ const DOC_GUIDES: DocGuide[] = [
     rhfPath: '/docs/usefieldarray/fieldarray',
     rhfUrl: 'https://react-hook-form.com/docs/usefieldarray/fieldarray',
     summary:
-      'Map directly over tasks.map((row) => ...) with row.key, row.fields.title, row.remove, and tasks.append(...). Zero string template paths like `tasks.${index}.title`.',
+      'Map directly over f.tasks.map((row) => ...) with row.key, bind={row.title}, row.title.error, row.remove, and f.tasks.append(...). Zero string template paths.',
     plainSource: doc7Plain,
     pasoSource: doc7Paso,
     compiledSource: doc7Compiled,
@@ -223,7 +226,7 @@ const DOC_GUIDES: DocGuide[] = [
     rhfPath: '/docs/formprovider',
     rhfUrl: 'https://react-hook-form.com/docs/formprovider',
     summary:
-      '100% RHF v8 API parity: spread ...methods straight into <FormProvider> and mix standard useFormContext() children seamlessly in the same tree.',
+      'Pass <FormProvider bind={f}> (zero {...methods} spread!) and mix standard useFormContext() children seamlessly in the same tree.',
     plainSource: doc8Plain,
     pasoSource: doc8Paso,
     compiledSource: doc8Compiled,
@@ -359,6 +362,20 @@ const DEMOS: Demo[] = [
     source: src11,
     compiled: out11,
     render: (log) => <TripManifestForm save={(d) => log('TripManifestForm', d)} />,
+  },
+  {
+    id: 'case12',
+    title: '12. Concise v0.2 macros & <Form>',
+    source: src12,
+    compiled: out12,
+    render: (log) => (
+      <>
+        <h4>Flat handle + bind + valueProp + .error</h4>
+        <ConciseBookingForm onSave={(d) => log('ConciseBookingForm', d)} />
+        <h4>Zero-hook &lt;Form&gt;</h4>
+        <ZeroHookForm onSave={(d) => log('ZeroHookForm', d)} />
+      </>
+    ),
   },
 ]
 

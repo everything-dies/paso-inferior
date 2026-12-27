@@ -1,4 +1,4 @@
-import { Controller, ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+import { useForm } from '@everything-dies/paso-inferior'
 import { z } from 'zod'
 
 const ticketSchema = z.object({
@@ -39,30 +39,17 @@ export function ControllerPaso({
 }: {
   onSave: (data: z.output<typeof ticketSchema>) => void
 }) {
-  const {
-    fields: { title, priority },
-    submit,
-  } = useForm({
-    schema: ticketSchema,
+  const f = useForm(ticketSchema, {
     defaultValues: { title: '', priority: 'normal' as Priority },
     onSubmit: onSave,
   })
 
   return (
-    <form onSubmit={submit} noValidate>
-      <input aria-label="Title" placeholder="Ticket title" field={title} />
-      <ErrorMessage field={title} as="p" />
+    <form bind={f}>
+      <input aria-label="Title" placeholder="Ticket title" bind={f.title} />
+      {f.title.error && <p>{f.title.error}</p>}
 
-      <Controller
-        field={priority}
-        render={({ field }) => (
-          <PriorityPicker
-            value={field.value}
-            onChange={field.onChange}
-            onBlur={field.onBlur}
-          />
-        )}
-      />
+      <f.priority as={PriorityPicker} />
 
       <button type="submit">Create ticket</button>
     </form>

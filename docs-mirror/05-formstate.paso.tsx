@@ -1,4 +1,4 @@
-import { ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+import { useForm } from '@everything-dies/paso-inferior'
 import { z } from 'zod'
 
 const newsletterSchema = z.object({
@@ -10,25 +10,20 @@ export function FormStatePaso({
 }: {
   onSave: (data: z.output<typeof newsletterSchema>) => void | Promise<void>
 }) {
-  const {
-    fields: { email },
-    submit,
-    state,
-  } = useForm({
-    schema: newsletterSchema,
+  const f = useForm(newsletterSchema, {
     defaultValues: { email: '' },
     onSubmit: onSave,
   })
 
   return (
-    <form onSubmit={submit} noValidate>
-      <input aria-label="Email" type="email" placeholder="you@example.com" field={email} />
-      <ErrorMessage field={email} as="p" />
+    <form bind={f}>
+      <input aria-label="Email" type="email" placeholder="you@example.com" bind={f.email} />
+      {f.email.error && <p>{f.email.error}</p>}
 
-      {state.isDirty && <p>Unsaved changes</p>}
+      {f.isDirty && <p>Unsaved changes</p>}
 
-      <button type="submit" disabled={state.isSubmitting}>
-        {state.isSubmitting ? 'Saving...' : 'Subscribe'}
+      <button type="submit" disabled={f.isSubmitting}>
+        {f.isSubmitting ? 'Saving...' : 'Subscribe'}
       </button>
     </form>
   )

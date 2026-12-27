@@ -1,4 +1,4 @@
-import { ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+import { useForm } from '@everything-dies/paso-inferior'
 import { z } from 'zod'
 
 const profileSchema = z.object({
@@ -12,25 +12,21 @@ export function SchemaValidationPaso({
 }: {
   onSave: (data: z.output<typeof profileSchema>) => void
 }) {
-  const {
-    fields: { name, email, age },
-    submit,
-  } = useForm({
-    schema: profileSchema,
+  const f = useForm(profileSchema, {
     defaultValues: { name: '', email: '', age: 18 },
     onSubmit: onSave,
   })
 
   return (
-    <form onSubmit={submit} noValidate>
-      <input aria-label="Name" placeholder="Name" field={name} />
-      <ErrorMessage field={name} as="p" />
+    <form bind={f}>
+      <input aria-label="Name" placeholder="Name" bind={f.name} />
+      {f.name.error && <p>{f.name.error}</p>}
 
-      <input aria-label="Email" type="email" placeholder="Email" field={email} />
-      <ErrorMessage field={email} as="p" />
+      <input aria-label="Email" type="email" placeholder="Email" bind={f.email} />
+      {f.email.error && <p>{f.email.error}</p>}
 
-      <input aria-label="Age" type="number" field={age} />
-      <ErrorMessage field={age} as="p" />
+      <input aria-label="Age" type="number" bind={f.age} />
+      {f.age.error && <p>{f.age.error}</p>}
 
       <button type="submit">Save profile</button>
     </form>

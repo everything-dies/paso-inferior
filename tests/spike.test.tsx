@@ -22,7 +22,7 @@ afterEach(() => {
 describe('Zero-runtime compiler guarantees', () => {
   it('emits zero @everything-dies/paso-inferior imports across all compiled fixtures', () => {
     const files = fs.readdirSync(compiledDir).filter((f) => f.endsWith('.tsx'))
-    expect(files.length).toBe(11)
+    expect(files.length).toBe(12)
     for (const file of files) {
       const text = fs.readFileSync(path.join(compiledDir, file), 'utf8')
       expect(text).not.toContain('@everything-dies/paso-inferior')

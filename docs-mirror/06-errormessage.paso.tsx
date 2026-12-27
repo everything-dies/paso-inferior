@@ -1,4 +1,4 @@
-import { ErrorMessage, useForm } from '@everything-dies/paso-inferior'
+import { useForm } from '@everything-dies/paso-inferior'
 import { z } from 'zod'
 
 const accountSchema = z.object({
@@ -14,25 +14,18 @@ export function ErrorMessagePaso({
 }: {
   onSave: (data: z.output<typeof accountSchema>) => void
 }) {
-  const {
-    fields: { username, code },
-    submit,
-  } = useForm({
-    schema: accountSchema,
+  const f = useForm(accountSchema, {
     defaultValues: { username: '', code: '' },
     onSubmit: onSave,
   })
 
   return (
-    <form onSubmit={submit} noValidate>
-      <input aria-label="Username" placeholder="Username" field={username} />
-      <ErrorMessage field={username} as="p" />
+    <form bind={f}>
+      <input aria-label="Username" placeholder="Username" bind={f.username} />
+      {f.username.error && <p>{f.username.error}</p>}
 
-      <input aria-label="Invite code" placeholder="6-digit code" field={code} />
-      <ErrorMessage
-        field={code}
-        render={({ message }) => <p role="alert">{message}</p>}
-      />
+      <input aria-label="Invite code" placeholder="6-digit code" bind={f.code} />
+      {f.code.error && <p role="alert">{f.code.error}</p>}
 
       <button type="submit">Verify</button>
     </form>
